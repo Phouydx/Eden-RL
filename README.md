@@ -77,6 +77,22 @@ The latest build is on the [Releases page](https://github.com/Phouydx/Eden-RL/re
 
 Leave *CPU Optimization* on Auto unless you are benchmarking.
 
+### "Windows protected your PC"
+
+Windows SmartScreen may show this the first time you run `Eden-RL.exe`. The build isn't code-signed,
+so Windows lists the publisher as unknown and warns about any new file it hasn't seen often. To
+check that your download matches the one published here, run this in PowerShell from the folder with
+the zip:
+
+```powershell
+Get-FileHash .\eden-rl-windows-v1.0.0.zip -Algorithm SHA256
+```
+
+Compare the result with `SHA256SUMS.txt` on the
+[release page](https://github.com/Phouydx/Eden-RL/releases/latest) (upper or lower case doesn't
+matter). If they match, choose *More info > Run anyway*. If they don't, delete the file and download
+it again. Only download Eden-RL from this repository.
+
 ## What's different from Eden
 
 Everything here is a change to upstream Eden v0.2.1. [FORK.md](FORK.md) covers each one in detail.
