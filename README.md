@@ -2,6 +2,10 @@
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
+<p align="center">
+  <img alt="Eden-RL icon: a palm tree in front of a red sun" src="dist/eden-rl.png" width="200">
+</p>
+
 <h1 align="center">Eden-RL</h1>
 
 <h4 align="center">
