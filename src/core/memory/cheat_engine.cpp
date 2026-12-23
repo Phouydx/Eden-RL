@@ -5,7 +5,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include "common/logging.h"
 #include "common/swap.h"
@@ -30,6 +33,30 @@ bool IsInGroup(const std::vector<RuntimeCheatInfo>& menu, u32 id, u32 group) {
         id = menu[id].parent_id;
     }
     return id == group;
+}
+
+/// The names of the groups an entry is in, then its own: what stays the same when files are read
+/// again
+std::string EntryPath(const std::vector<RuntimeCheatInfo>& menu, u32 id) {
+    std::string path = menu[id].name;
+    for (id = menu[id].parent_id; id != CHEAT_MENU_ROOT; id = menu[id].parent_id) {
+        path = menu[id].name + '\n' + path;
+    }
+    return path;
+}
+
+u64 NextSession() {
+    static std::atomic<u64> next{1};
+    return next++;
+}
+
+bool IsExecutable(const Kernel::KProcess& process, VAddr address) {
+    Kernel::KMemoryInfo info{};
+    Kernel::Svc::PageInfo page_info{};
+    if (process.GetPageTable().QueryInfo(&info, &page_info, address) != ResultSuccess) {
+        return true;
+    }
+    return True(info.GetPermission() & Kernel::KMemoryPermission::UserExecute);
 }
 } // Anonymous namespace
 
@@ -64,15 +91,7 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
     if (have_current && std::memcmp(current.data(), data, size) == 0) {
         return;
     }
-    const auto is_executable = [this](VAddr page_address) {
-        Kernel::KMemoryInfo info{};
-        Kernel::Svc::PageInfo page_info{};
-        if (process.GetPageTable().QueryInfo(&info, &page_info, page_address) != ResultSuccess) {
-            return true;
-        }
-        return True(info.GetPermission() & Kernel::KMemoryPermission::UserExecute);
-    };
-    const bool code = is_executable(address) || is_executable(address + size - 1);
+    const bool code = IsExecutable(process, address) || IsExecutable(process, address + size - 1);
     // A change to code is kept as it was first, to put it back when the cheat is turned off
     // (cheat writes are 1 to 8 bytes, so the bytes read above are the originals)
     if (code && have_current) {
@@ -206,6 +225,14 @@ CheatEngine::CheatEngine(System& system_, Kernel::KProcess& process_, CheatList 
         .base = GetInteger(page_table.GetAliasRegionStart()),
         .size = page_table.GetAliasRegionSize(),
     };
+
+    memory_info = {
+        .session = NextSession(),
+        .title_id = metadata.title_id,
+        .build_id = build_id_,
+        .main = metadata.main_nso_extents,
+        .heap = metadata.heap_extents,
+    };
 }
 
 std::vector<RuntimeCheatInfo> CheatEngine::GetCheats() const {
@@ -236,6 +263,78 @@ bool CheatEngine::SetCheatEnabled(u32 id, bool enabled) {
     return true;
 }
 
+void CheatEngine::Reload(CheatList list) {
+    std::unordered_map<std::string, bool> states;
+    for (const auto& cheat : cheats) {
+        states.insert_or_assign(EntryPath(menu, cheat.cheat_id), cheat.enabled);
+    }
+    for (auto& cheat : list.cheats) {
+        const auto it = states.find(EntryPath(list.menu, cheat.cheat_id));
+        cheat.enabled = cheat.is_master || (it != states.end() ? it->second : cheat.enabled);
+    }
+    cheats = std::move(list.cheats);
+    menu = std::move(list.menu);
+    is_pending_reload = true;
+    is_pending_restore = true;
+}
+
+std::vector<MemoryRegionExtents> CheatEngine::GetDataRegions() const {
+    using Kernel::Svc::MemoryPermission;
+    using Kernel::Svc::MemoryState;
+    std::vector<MemoryRegionExtents> regions;
+    const auto& page_table = process.GetPageTable();
+    for (u64 address = 0;;) {
+        Kernel::KMemoryInfo info{};
+        Kernel::Svc::PageInfo page_info{};
+        if (page_table.QueryInfo(&info, &page_info, address) != ResultSuccess) {
+            break;
+        }
+        const auto block = info.GetSvcMemoryInfo();
+        const bool holds_data =
+            block.state == MemoryState::CodeData || block.state == MemoryState::Normal ||
+            block.state == MemoryState::Alias || block.state == MemoryState::AliasCodeData ||
+            block.state == MemoryState::Stack;
+        if (holds_data && (block.permission & MemoryPermission::ReadWrite) ==
+                              MemoryPermission::ReadWrite) {
+            if (!regions.empty() &&
+                regions.back().base + regions.back().size == block.base_address) {
+                regions.back().size += block.size;
+            } else {
+                regions.push_back({block.base_address, block.size});
+            }
+        }
+        const u64 end = block.base_address + block.size;
+        if (end <= address) {
+            break;
+        }
+        address = end;
+    }
+    return regions;
+}
+
+bool CheatEngine::ReadMemory(u64 address, void* data, std::size_t size) const {
+    // (Checked first: a read of unmapped memory is logged as the game's error)
+    auto& memory = process.GetMemory();
+    return memory.IsValidVirtualAddressRange(address, size) &&
+           memory.ReadBlockUnsafe(address, data, size);
+}
+
+bool CheatEngine::WriteMemory(u64 address, const void* data, std::size_t size) {
+    auto& memory = process.GetMemory();
+    if (size == 0 || !memory.IsValidVirtualAddressRange(address, size) ||
+        !memory.WriteBlock(address, data, size)) {
+        return false;
+    }
+    if (IsExecutable(process, address) || IsExecutable(process, address + size - 1)) {
+        Core::InvalidateInstructionCacheRange(&process, address, size);
+    }
+    return true;
+}
+
+void CheatEngine::SetFrozenValues(std::vector<FrozenValue> values) {
+    frozen = std::move(values);
+}
+
 void CheatEngine::Execute() {
     // Modules register before loading finishes, and an exited application stays current until
     // AM removes it. Only execute against a running process.
@@ -243,6 +342,17 @@ void CheatEngine::Execute() {
     if (state != Kernel::KProcess::State::Running &&
         state != Kernel::KProcess::State::RunningAttached &&
         state != Kernel::KProcess::State::DebugBreak) {
+        return;
+    }
+
+    for (const auto& value : frozen) {
+        u64 current = 0;
+        if (value.size <= sizeof(current) && ReadMemory(value.address, &current, value.size) &&
+            std::memcmp(&current, &value.value, value.size) != 0) {
+            WriteMemory(value.address, &value.value, value.size);
+        }
+    }
+    if (tick++ % TicksPerCheatFrame != 0) {
         return;
     }
 

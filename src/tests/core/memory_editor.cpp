@@ -1,0 +1,316 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden-RL contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <random>
+#include <set>
+#include <string>
+#include <utility>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "core/memory/cheat_parser.h"
+#include "core/memory/dmnt_cheat_vm.h"
+#include "core/memory/memory_editor.h"
+
+namespace {
+
+using namespace Core::Memory;
+
+constexpr u64 MainBase = 0x80004000;
+constexpr u64 HeapBase = 0x2100000000;
+
+/// A game with a main module and a heap
+class FakeGame final : public MemorySource {
+public:
+    FakeGame(std::size_t main_size, std::size_t heap_size) {
+        memory[MainBase].resize(main_size);
+        memory[HeapBase].resize(heap_size);
+    }
+
+    bool Read(u64 address, void* data, std::size_t size) override {
+        for (u64 page = address & ~0xFFFULL; page < address + size; page += 0x1000) {
+            if (unmapped.contains(page)) {
+                return false;
+            }
+        }
+        u8* const at = At(address, size);
+        if (!at) {
+            return false;
+        }
+        std::memcpy(data, at, size);
+        return true;
+    }
+
+    template <typename T>
+    void Set(u64 address, T value) {
+        std::memcpy(At(address, sizeof(T)), &value, sizeof(T));
+    }
+    template <typename T>
+    T Get(u64 address) {
+        T value;
+        std::memcpy(&value, At(address, sizeof(T)), sizeof(T));
+        return value;
+    }
+
+    u8* At(u64 address, std::size_t size) {
+        if (!alive) {
+            return nullptr;
+        }
+        auto it = memory.upper_bound(address);
+        if (it == memory.begin()) {
+            return nullptr;
+        }
+        --it;
+        if (address + size > it->first + it->second.size()) {
+            return nullptr;
+        }
+        return it->second.data() + (address - it->first);
+    }
+
+    std::vector<MemoryRegionExtents> Regions() const {
+        std::vector<MemoryRegionExtents> out;
+        for (const auto& [base, data] : memory) {
+            out.push_back({base, data.size()});
+        }
+        return out;
+    }
+    MemoryRegionExtents Main() const {
+        return {MainBase, memory.at(MainBase).size()};
+    }
+
+    std::map<u64, std::vector<u8>> memory;
+    std::set<u64> unmapped;
+    bool alive = true;
+};
+
+/// Runs cheat text against the fake game with the emulator's own parser and cheat VM
+class VmCallbacks final : public DmntCheatVm::Callbacks {
+public:
+    explicit VmCallbacks(FakeGame& game_) : game{game_} {}
+    void MemoryReadUnsafe(VAddr address, void* data, u64 size) override {
+        if (!game.Read(address, data, size)) {
+            std::memset(data, 0, size);
+        }
+    }
+    void MemoryWriteUnsafe(VAddr address, const void* data, u64 size) override {
+        if (u8* const at = game.At(address, size)) {
+            std::memcpy(at, data, size);
+        }
+    }
+    u64 HidKeysDown() override {
+        return 0;
+    }
+    void PauseProcess() override {}
+    void ResumeProcess() override {}
+    void DebugLog(u8, u64) override {}
+    void CommandLog(std::string_view) override {}
+    bool IsCommandLogEnabled() const override {
+        return false;
+    }
+
+private:
+    FakeGame& game;
+};
+
+std::size_t RunCheats(FakeGame& game, std::string_view text) {
+    const auto list = TextCheatParser{true}.Parse(text);
+    CheatProcessMetadata metadata{};
+    metadata.main_nso_extents = game.Main();
+    metadata.heap_extents = {HeapBase, 0x1000000};
+    DmntCheatVm vm{std::make_unique<VmCallbacks>(game)};
+    vm.LoadProgram(list.cheats);
+    vm.Execute(metadata);
+    return list.cheats.size();
+}
+
+std::filesystem::path TempDir() {
+    return std::filesystem::temp_directory_path() / "eden_memory_editor_test";
+}
+
+ScanQuery Value(ValueType type, std::string_view text, ScanCompare compare = ScanCompare::Equal) {
+    return {compare, *ParseValue(type, text), IsFloat(type) ? FloatTolerance(text) : 0.0};
+}
+
+} // Anonymous namespace
+
+TEST_CASE("MemoryEditor: values", "[core]") {
+    REQUIRE(ParseValue(ValueType::U8, "255") == 0xFF);
+    REQUIRE(!ParseValue(ValueType::U8, "256"));
+    REQUIRE(!ParseValue(ValueType::U32, "-1"));
+    REQUIRE(ParseValue(ValueType::S16, "-2") == 0xFFFE);
+    REQUIRE(ParseValue(ValueType::S32, "0xFFFFFFFF") == 0xFFFFFFFF);
+    REQUIRE(ParseValue(ValueType::U64, "18446744073709551615") == ~u64{0});
+    REQUIRE(ParseValue(ValueType::F32, " 1.5 ") == 0x3FC00000);
+    REQUIRE(!ParseValue(ValueType::U32, ""));
+    REQUIRE(!ParseValue(ValueType::U32, "12x"));
+    REQUIRE(!ParseValue(ValueType::F32, "nan"));
+    REQUIRE(FormatValue(ValueType::S16, 0xFFFE) == "-2");
+    REQUIRE(FormatValue(ValueType::U8, 200) == "200");
+    REQUIRE(FormatValue(ValueType::F32, 0x3FC00000) == "1.5");
+    REQUIRE(FormatValue(ValueType::U64, ~u64{0}) == "18446744073709551615");
+}
+
+TEST_CASE("MemoryEditor: exact search narrows to the value", "[core]") {
+    FakeGame game{0x4000, 0x300000};
+    const u64 health = HeapBase + 0x1FFFFC;
+    game.Set<u32>(health, 12);
+    game.Set<u32>(HeapBase + 0x100, 12);
+    game.Set<u32>(MainBase + 0x20, 12);
+    MemorySearch search{TempDir()};
+    ScanProgress progress;
+    REQUIRE(search.First(game, game.Regions(), ValueType::U32, Value(ValueType::U32, "12"),
+                         progress) == ScanStatus::Ok);
+    REQUIRE(search.Count() == 3);
+    game.Set<u32>(health, 8);
+    REQUIRE(search.Next(game, Value(ValueType::U32, "4", ScanCompare::DecreasedBy), progress) ==
+            ScanStatus::Ok);
+    REQUIRE(search.Results(10) == std::vector<u64>{health});
+}
+
+TEST_CASE("MemoryEditor: unknown search matches a plain reference", "[core]") {
+    // Small list limits keep the search in its file mode for longer; the result must not change
+    for (const std::size_t limit : {std::size_t{0}, std::size_t{500}, std::size_t{10'000'000}}) {
+        FakeGame game{0x3000, 0x280000};
+        std::mt19937 rng{1234};
+        auto& heap = game.memory[HeapBase];
+        for (std::size_t i = 0x1000; i < 0x90000; ++i) { // the rest stays zero
+            heap[i] = static_cast<u8>(rng());
+        }
+        MemorySearch search{TempDir(), limit};
+        ScanProgress progress;
+        REQUIRE(search.First(game, game.Regions(), ValueType::S16, {ScanCompare::Unknown},
+                             progress) == ScanStatus::Ok);
+        REQUIRE(search.Count() == (0x3000 + 0x280000) / 2);
+
+        std::map<u64, s16> reference;
+        for (const auto& region : game.Regions()) {
+            for (u64 at = region.base; at < region.base + region.size; at += 2) {
+                reference[at] = game.Get<s16>(at);
+            }
+        }
+        const std::pair<ScanCompare, s16> steps[]{
+            {ScanCompare::Unchanged, 0},   {ScanCompare::Increased, 0},
+            {ScanCompare::Changed, 0},     {ScanCompare::Decreased, 0},
+            {ScanCompare::LessThan, 9000}, {ScanCompare::NotEqual, 3},
+        };
+        for (const auto& [compare, value] : steps) {
+            for (int i = 0; i < 400000; ++i) {
+                heap[rng() % heap.size()] = static_cast<u8>(rng());
+            }
+            std::erase_if(reference, [&, compare = compare, value = value](auto& entry) {
+                const s16 now = game.Get<s16>(entry.first);
+                const s16 before = std::exchange(entry.second, now);
+                switch (compare) {
+                case ScanCompare::Unchanged:
+                    return now != before;
+                case ScanCompare::Changed:
+                    return now == before;
+                case ScanCompare::Increased:
+                    return now <= before;
+                case ScanCompare::Decreased:
+                    return now >= before;
+                case ScanCompare::LessThan:
+                    return now >= value;
+                default:
+                    return now == value;
+                }
+            });
+            REQUIRE(search.Next(game, {compare, static_cast<u16>(value)}, progress) ==
+                    ScanStatus::Ok);
+            REQUIRE(search.Count() == reference.size());
+            std::vector<u64> expected;
+            for (const auto& entry : reference) {
+                expected.push_back(entry.first);
+            }
+            REQUIRE(search.Results(~std::size_t{0}) == expected);
+        }
+    }
+}
+
+TEST_CASE("MemoryEditor: floats, unmapped pages and a stopped game", "[core]") {
+    for (const std::size_t limit : {std::size_t{0}, std::size_t{1000}}) {
+        FakeGame game{0x1000, 0x10000};
+        game.Set<f32>(HeapBase + 0x10, 2.8f);
+        game.Set<f32>(HeapBase + 0x2010, 3.0f);
+        game.Set<f32>(HeapBase + 0x20, 4.0f);
+        game.Set<u32>(HeapBase + 0x30, 0x7FC00000); // not a number
+        MemorySearch search{TempDir(), limit};
+        ScanProgress progress;
+        REQUIRE(search.First(game, game.Regions(), ValueType::F32, Value(ValueType::F32, "3"),
+                             progress) == ScanStatus::Ok);
+        REQUIRE(search.Count() == 2);
+        // The game lets go of a page: its place is gone, not zero
+        game.unmapped.insert(HeapBase + 0x2000);
+        REQUIRE(search.Next(game, {ScanCompare::Unchanged}, progress) == ScanStatus::Ok);
+        REQUIRE(search.Results(10) == std::vector<u64>{HeapBase + 0x10});
+        // A scan that can't finish changes nothing
+        progress.cancel = true;
+        REQUIRE(search.Next(game, {ScanCompare::Changed}, progress) == ScanStatus::Cancelled);
+        progress.cancel = false;
+        game.alive = false;
+        REQUIRE(search.Next(game, {ScanCompare::Changed}, progress) == ScanStatus::GameGone);
+        REQUIRE(search.Count() == 1);
+    }
+}
+
+TEST_CASE("MemoryEditor: pointers survive a restart and work as cheats", "[core]") {
+    // main+0x1230 -> object+0x40 -> player+0x18 -> stats+0x8 = health
+    const auto build = [](FakeGame& game, u64 object, u64 player, u64 stats) {
+        game.Set<u64>(MainBase + 0x1230, object);
+        game.Set<u64>(object + 0x40, player);
+        game.Set<u64>(player + 0x18, stats);
+        game.Set<u32>(stats + 0x8, 40);
+        return stats + 0x8;
+    };
+    FakeGame first{0x4000, 0x300000};
+    const u64 target = build(first, HeapBase + 0x10000, HeapBase + 0x150000, HeapBase + 0x2A0000);
+    // A wrong path that only works now
+    first.Set<u64>(MainBase + 0x2000, target - 0x10);
+    ScanProgress progress;
+    const auto found =
+        FindPointers(first, first.Regions(), first.Main(), target, {}, progress);
+    REQUIRE(found.status == ScanStatus::Ok);
+    REQUIRE(!found.truncated);
+    const PointerPath wanted{0x1230, {0x40, 0x18, 0x8}};
+    const PointerPath wrong{0x2000, {0x10}};
+    REQUIRE(found.paths == std::vector<PointerPath>{wrong, wanted});
+    REQUIRE(FormatPointer(wanted) == "[[[main+1230]+40]+18]+8");
+    REQUIRE(ResolvePointer(first, MainBase, wanted) == target);
+
+    FakeGame second{0x4000, 0x300000};
+    const u64 moved = build(second, HeapBase + 0x20000, HeapBase + 0x5000, HeapBase + 0x111000);
+    REQUIRE(ResolvePointer(second, MainBase, wanted) == moved);
+    REQUIRE(!ResolvePointer(second, MainBase, wrong));
+
+    const std::string text =
+        AppendCheat("", "Health", PointerCheat(wanted, ValueType::U32, 999));
+    REQUIRE(RunCheats(second, text) == 1);
+    REQUIRE(second.Get<u32>(moved) == 999);
+    REQUIRE(second.Get<u32>(moved + 4) == 0);
+}
+
+TEST_CASE("MemoryEditor: fixed cheats write only their value", "[core]") {
+    for (const auto type : {ValueType::U8, ValueType::S16, ValueType::F32, ValueType::U64}) {
+        FakeGame game{0x4000, 0x10000};
+        const auto value = *ParseValue(type, type == ValueType::S16 ? "-5" : "77");
+        std::string text = "[Old]\n04000000 00000100 00000007";
+        const std::string name = UniqueCheatName(text, " Old ");
+        REQUIRE(name == "Old (2)");
+        text = AppendCheat(text, name, *StaticCheat(CheatRegion::Main, 0x208, type, value));
+        text = AppendCheat(text, UniqueCheatName(text, "a [b]\n"),
+                           *StaticCheat(CheatRegion::Heap, 0x308, type, value));
+        text = AppendCheat(text, "p", PointerCheat({0x3000, {0x20, 0x0}}, type, value));
+        game.Set<u64>(MainBase + 0x3000, HeapBase + 0x1000);
+        game.Set<u64>(HeapBase + 0x1020, HeapBase + 0x5000);
+        REQUIRE(RunCheats(game, text) == 4);
+        REQUIRE(game.Get<u32>(MainBase + 0x100) == 7);
+        REQUIRE(game.Get<u64>(MainBase + 0x208) == value);
+        REQUIRE(game.Get<u64>(HeapBase + 0x308) == value);
+        REQUIRE(game.Get<u64>(HeapBase + 0x5000) == value);
+    }
+    REQUIRE(!StaticCheat(CheatRegion::Main, u64{1} << 40, ValueType::U8, 1));
+}

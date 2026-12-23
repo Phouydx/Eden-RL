@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -46,6 +47,9 @@ enum class ResultStatus : u16;
 
 namespace Core::Memory {
 struct CheatList;
+struct FrozenValue;
+struct GameMemoryInfo;
+struct MemoryRegionExtents;
 struct RuntimeCheatInfo;
 class Memory;
 } // namespace Core::Memory
@@ -346,6 +350,18 @@ public:
     [[nodiscard]] std::vector<Memory::RuntimeCheatInfo> GetRuntimeCheats() const;
     /// Toggles a cheat, or every regular cheat in a submenu or in the whole menu (CHEAT_MENU_ROOT)
     bool SetCheatEnabled(u32 id, bool enabled);
+    /// Reads the application's cheat files again; cheats that were there keep their state
+    bool ReloadCheats();
+
+    // The application's memory, for the live cheat editor. Usable from any thread at any time:
+    // once the game a session belongs to stops, calls with that session fail.
+    [[nodiscard]] std::optional<Memory::GameMemoryInfo> GetGameMemoryInfo() const;
+    /// The blocks the game keeps its values in
+    [[nodiscard]] std::vector<Memory::MemoryRegionExtents> GetGameMemoryRegions(u64 session) const;
+    bool ReadGameMemory(u64 session, u64 address, void* data, std::size_t size) const;
+    bool WriteGameMemory(u64 session, u64 address, const void* data, std::size_t size);
+    /// Values written again on every frame, in place of the ones given before
+    void SetFrozenValues(u64 session, std::vector<Memory::FrozenValue> values);
 
     void SetFrontendAppletSet(Service::AM::Frontend::FrontendAppletSet&& set);
 

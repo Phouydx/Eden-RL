@@ -468,6 +468,12 @@ struct System::Impl {
         return it != cheat_engines.end() ? it->second.get() : nullptr;
     }
 
+    /// The application's engine, unless it is another run than the session
+    Memory::CheatEngine* FindCheatEngine(u64 session) {
+        auto* const engine = FindApplicationCheatEngine();
+        return engine != nullptr && engine->GetMemoryInfo().session == session ? engine : nullptr;
+    }
+
     Timing::CoreTiming core_timing;
     Kernel::KernelCore kernel;
     // Outlive applet owners so process finalization can always unregister its engine.
@@ -788,7 +794,8 @@ FileSys::VirtualFilesystem System::GetFilesystem() const {
 void System::RegisterCheatList(Kernel::KProcess& process, Memory::CheatList list,
                                const std::array<u8, 0x20>& build_id, u64 main_region_begin,
                                u64 main_region_size) {
-    constexpr auto CHEAT_ENGINE_NS = std::chrono::nanoseconds{1000000000 / 12};
+    constexpr auto CHEAT_ENGINE_NS =
+        std::chrono::nanoseconds{1000000000 / Memory::CheatEngine::TicksPerSecond};
 
     auto engine = std::make_unique<Memory::CheatEngine>(*this, process, std::move(list), build_id,
                                                         main_region_begin, main_region_size);
@@ -818,6 +825,53 @@ bool System::SetCheatEnabled(u32 id, bool enabled) {
     std::scoped_lock lock{impl->cheat_engines_mutex};
     auto* const engine = impl->FindApplicationCheatEngine();
     return engine != nullptr && engine->SetCheatEnabled(id, enabled);
+}
+
+bool System::ReloadCheats() {
+    const auto info = GetGameMemoryInfo();
+    if (!info) {
+        return false;
+    }
+    const FileSys::PatchManager pm{info->title_id, GetFileSystemController(), GetContentProvider()};
+    auto list = pm.CreateCheatList(info->build_id);
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    auto* const engine = impl->FindApplicationCheatEngine();
+    if (engine == nullptr || engine->GetMemoryInfo().session != info->session) {
+        return false;
+    }
+    engine->Reload(std::move(list));
+    return true;
+}
+
+std::optional<Memory::GameMemoryInfo> System::GetGameMemoryInfo() const {
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    const auto* const engine = impl->FindApplicationCheatEngine();
+    return engine != nullptr ? std::make_optional(engine->GetMemoryInfo()) : std::nullopt;
+}
+
+std::vector<Memory::MemoryRegionExtents> System::GetGameMemoryRegions(u64 session) const {
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    const auto* const engine = impl->FindCheatEngine(session);
+    return engine != nullptr ? engine->GetDataRegions() : std::vector<Memory::MemoryRegionExtents>{};
+}
+
+bool System::ReadGameMemory(u64 session, u64 address, void* data, std::size_t size) const {
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    const auto* const engine = impl->FindCheatEngine(session);
+    return engine != nullptr && engine->ReadMemory(address, data, size);
+}
+
+bool System::WriteGameMemory(u64 session, u64 address, const void* data, std::size_t size) {
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    auto* const engine = impl->FindCheatEngine(session);
+    return engine != nullptr && engine->WriteMemory(address, data, size);
+}
+
+void System::SetFrozenValues(u64 session, std::vector<Memory::FrozenValue> values) {
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    if (auto* const engine = impl->FindCheatEngine(session)) {
+        engine->SetFrozenValues(std::move(values));
+    }
 }
 
 void System::SetFrontendAppletSet(Service::AM::Frontend::FrontendAppletSet&& set) {

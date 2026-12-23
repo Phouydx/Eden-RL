@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,24 @@ struct CheatProcessMetadata {
     MemoryRegionExtents alias_extents{};
     MemoryRegionExtents aslr_extents{};
     std::array<u8, 0x20> main_nso_build_id{};
+};
+
+/// The running application, for the live cheat editor
+struct GameMemoryInfo {
+    /// Different for every run of a game
+    u64 session{};
+    u64 title_id{};
+    std::array<u8, 0x20> build_id{};
+    MemoryRegionExtents main{};
+    MemoryRegionExtents heap{};
+};
+
+/// A value held in place while the game runs
+struct FrozenValue {
+    u64 address{};
+    /// 1, 2, 4 or 8
+    u32 size{};
+    u64 value{};
 };
 
 struct CheatDefinition {

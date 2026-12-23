@@ -209,12 +209,13 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // Apply cheats if they exist and the program has a valid title ID
     if (pm) {
-        system.SetApplicationProcessBuildID(nso_header.build_id);
-
-        auto cheat_list = pm->CreateCheatList(nso_header.build_id);
-        if (!cheat_list.cheats.empty()) {
-            system.RegisterCheatList(process, std::move(cheat_list), nso_header.build_id, load_base,
-                                     image_size);
+        // Cheats are written against the main module. Each module used to register the
+        // cheat_*.txt files again, so [main + x] ended up in the last module loaded. The list is
+        // registered even when it is empty: the live cheat editor adds to it.
+        if (name == "main") {
+            system.SetApplicationProcessBuildID(nso_header.build_id);
+            system.RegisterCheatList(process, pm->CreateCheatList(nso_header.build_id),
+                                     nso_header.build_id, load_base, image_size);
         }
     }
 

@@ -4,6 +4,21 @@ Use this guide when you want to add cheats into a game to alter gameplay for use
 
 **Click [Here](https://evilperson1337.notion.site/Using-Cheats-with-Eden-2b057c2edaf6818fab66c276e2304bb4) for a version of this guide with images & visual elements.**
 
+## Live Cheat Editor (Desktop)
+
+Finds values in a running game, changes or freezes them, and saves them as cheats. Open it from **Tools > Live Cheat Editor** while a game is running.
+
+1. Type a number you can see in the game (rupees, arrows, health) and press **First search**. If you can't see the number, choose **Unknown value**.
+2. Change the number in the game, then search again for the new number, or for **Decreased** or **Increased**. Repeat until few places are left.
+3. Select the place and press **Keep selected**. Double-click its value to change it, or tick **Freeze** to hold it.
+4. Press **Save as cheat**. The cheat is written to `load/<title ID>/Live Cheat Editor/cheats/<build ID>.txt` and turned on at once. Switch it on and off in the **Cheats** menu.
+
+Most games move their values each time they start. To make a cheat that survives a restart, find a pointer to the value in the **Pointers** tab before you save it; the tab lists the steps.
+
+If the search finds nothing, try another type: health and timers are often **Float**.
+
+---
+
 ## Android
 
 ### Pre-Requisites

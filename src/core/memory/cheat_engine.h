@@ -54,6 +54,10 @@ private:
 // call and drives Execute from CoreTiming.
 class CheatEngine final {
 public:
+    static constexpr u32 TicksPerSecond = 60;
+    /// Cheats run 12 times a second, as on Atmosphere; frozen values are written on every tick
+    static constexpr u32 TicksPerCheatFrame = 5;
+
     CheatEngine(System& system_, Kernel::KProcess& process_, CheatList cheats_,
                 const std::array<u8, 0x20>& build_id_, VAddr main_region_begin,
                 u64 main_region_size);
@@ -61,7 +65,18 @@ public:
     [[nodiscard]] std::vector<RuntimeCheatInfo> GetCheats() const;
     // Accepts a cheat, a submenu or CHEAT_MENU_ROOT; groups toggle every regular cheat inside.
     bool SetCheatEnabled(u32 id, bool enabled);
-    // Runs one cheat frame against the process, if it is running.
+    // Takes a list read again from the files; cheats found in both keep their state.
+    void Reload(CheatList list);
+
+    [[nodiscard]] const GameMemoryInfo& GetMemoryInfo() const {
+        return memory_info;
+    }
+    [[nodiscard]] std::vector<MemoryRegionExtents> GetDataRegions() const;
+    [[nodiscard]] bool ReadMemory(u64 address, void* data, std::size_t size) const;
+    bool WriteMemory(u64 address, const void* data, std::size_t size);
+    void SetFrozenValues(std::vector<FrozenValue> values);
+
+    // Runs one tick against the process, if it is running.
     void Execute();
 
 private:
@@ -74,6 +89,9 @@ private:
     bool is_pending_reload{true};
     /// A cheat was turned off: put back the code cheats changed
     bool is_pending_restore{false};
+    std::vector<FrozenValue> frozen;
+    u32 tick{};
+    GameMemoryInfo memory_info;
 
     Kernel::KProcess& process;
 };

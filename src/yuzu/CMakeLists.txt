@@ -37,6 +37,8 @@ add_executable(yuzu
     applets/qt_web_browser_scripts.h
     bootmanager.cpp
     bootmanager.h
+    cheat_editor.cpp
+    cheat_editor.h
     compatdb.ui
     compatibility_list.cpp
     compatibility_list.h

@@ -53,6 +53,7 @@
 #include "util/controller_navigation.h"
 #include "util/overlay_dialog.h"
 #include "util/runtime_cheat_menu.h"
+#include "yuzu/cheat_editor.h"
 
 #include "multiplayer/state.h"
 
@@ -1615,13 +1616,72 @@ void MainWindow::ConnectWidgetEvents() {
             &MultiplayerState::UpdateThemedIcons);
 }
 
+namespace {
+/// Cheat enabled states are remembered per game and per cheat path (its groups and name): paths
+/// are the stable identity across sessions (the runtime ids are per-session indices).
+QString CheatStateFile() {
+    return QString::fromStdString(Common::FS::PathToUTF8String(
+        Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "cheat_state.ini"));
+}
+} // Anonymous namespace
+
+void MainWindow::OpenCheatEditor() {
+    if (!cheat_editor) {
+        cheat_editor = new CheatEditor(*QtCommon::system, this);
+        connect(this, &MainWindow::EmulationStopping, cheat_editor, &CheatEditor::OnGameStopping);
+        connect(cheat_editor, &CheatEditor::CheatsReloaded, this, [this](const QString& added) {
+            RefreshRuntimeCheats();
+            if (added.isEmpty() || !runtime_cheat_menu) {
+                return;
+            }
+            const auto& cheats = runtime_cheat_menu->Cheats();
+            const auto it = std::find_if(cheats.begin(), cheats.end(), [&](const auto& cheat) {
+                return cheat.name == added.toStdString();
+            });
+            if (it != cheats.end() && !it->enabled) {
+                runtime_cheat_menu->Toggle(it->id);
+            }
+        });
+    }
+    cheat_editor->show();
+    cheat_editor->raise();
+    cheat_editor->activateWindow();
+}
+
 void MainWindow::RefreshRuntimeCheats() {
     ClearRuntimeCheats();
 
     auto cheats = QtCommon::system->GetRuntimeCheats();
     if (!cheats.empty()) {
+        using Core::Memory::CheatMenuEntryType;
+        using Core::Memory::RuntimeCheatInfo;
+        const QString title_group =
+            QStringLiteral("cheats_%1")
+                .arg(QtCommon::system->GetApplicationProcessProgramID(), 16, 16, QChar(u'0'));
+        // The remembered states go to the runtime first, so the menu opens with them
+        QSettings cheat_state{CheatStateFile(), QSettings::IniFormat};
+        cheat_state.beginGroup(title_group);
+        for (const auto& cheat : cheats) {
+            const QString key = CheatPath(cheats, cheat.id);
+            if (cheat.type == CheatMenuEntryType::Cheat && !cheat.is_master &&
+                cheat_state.contains(key)) {
+                QtCommon::system->SetCheatEnabled(cheat.id, cheat_state.value(key).toBool());
+            }
+        }
+        cheat_state.endGroup();
+        cheats = QtCommon::system->GetRuntimeCheats();
+        // Every change is saved at once, so Enable All, Disable All and groups persist too
+        const auto changed = [title_group](const std::vector<RuntimeCheatInfo>& now) {
+            QSettings state{CheatStateFile(), QSettings::IniFormat};
+            state.beginGroup(title_group);
+            for (const auto& cheat : now) {
+                if (cheat.type == CheatMenuEntryType::Cheat && !cheat.is_master) {
+                    state.setValue(CheatPath(now, cheat.id), cheat.enabled);
+                }
+            }
+        };
         runtime_cheat_menu = std::make_unique<RuntimeCheatMenu>(*ui->menu_Cheats, *QtCommon::system,
-                                                                std::move(cheats));
+                                                                std::move(cheats), changed);
     }
     ui->menu_Cheats->menuAction()->setVisible(runtime_cheat_menu != nullptr);
 }
@@ -1678,6 +1738,10 @@ void MainWindow::ConnectMenuEvents() {
         rl_monitor->raise();
         rl_monitor->activateWindow();
     });
+
+    auto* cheat_editor_action = ui->menu_Tools->addAction(tr("Live Cheat Editor"));
+    cheat_editor_action->setObjectName(QStringLiteral("actionLiveCheatEditor"));
+    connect_menu(cheat_editor_action, &MainWindow::OpenCheatEditor);
 
     connect_menu(ui->action_Reset_Window_Size_720, &MainWindow::ResetWindowSize720);
     connect_menu(ui->action_Reset_Window_Size_900, &MainWindow::ResetWindowSize900);

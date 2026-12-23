@@ -1,0 +1,900 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden-RL contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <algorithm>
+#include <bit>
+#include <cctype>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+#include <unordered_set>
+#include <utility>
+
+#include "core/memory/memory_editor.h"
+
+namespace Core::Memory {
+namespace {
+
+constexpr std::size_t PageSize = 0x1000;
+constexpr std::size_t ChunkSize = 1 << 20;
+/// Consecutive listed places are read together when they are within this distance
+constexpr std::size_t WindowSize = 1 << 16;
+
+/// Calls func with a value of the C++ type
+template <typename Func>
+decltype(auto) Dispatch(ValueType type, Func&& func) {
+    switch (type) {
+    case ValueType::U8:
+        return func(u8{});
+    case ValueType::S8:
+        return func(s8{});
+    case ValueType::U16:
+        return func(u16{});
+    case ValueType::S16:
+        return func(s16{});
+    case ValueType::S32:
+        return func(s32{});
+    case ValueType::U64:
+        return func(u64{});
+    case ValueType::S64:
+        return func(s64{});
+    case ValueType::F32:
+        return func(f32{});
+    case ValueType::F64:
+        return func(f64{});
+    case ValueType::U32:
+    default:
+        return func(u32{});
+    }
+}
+
+template <typename T>
+T FromBits(ValueBits bits) {
+    T value;
+    std::memcpy(&value, &bits, sizeof(T));
+    return value;
+}
+
+template <typename T>
+ValueBits ToBits(T value) {
+    ValueBits bits = 0;
+    std::memcpy(&bits, &value, sizeof(T));
+    return bits;
+}
+
+/// Calls func with the test for the query: bool(T now, T previous)
+template <typename T, typename Func>
+decltype(auto) WithTest(const ScanQuery& query, Func&& func) {
+    const T value = FromBits<T>(query.value);
+    if constexpr (std::is_floating_point_v<T>) {
+        const T tolerance = static_cast<T>(query.tolerance);
+        const auto finite = [](T now) { return std::isfinite(now); };
+        switch (query.compare) {
+        case ScanCompare::Equal:
+            return func([=](T now, T) { return std::abs(now - value) <= tolerance; });
+        case ScanCompare::NotEqual:
+            return func([=](T now, T) { return finite(now) && std::abs(now - value) > tolerance; });
+        case ScanCompare::GreaterThan:
+            return func([=](T now, T) { return finite(now) && now > value; });
+        case ScanCompare::LessThan:
+            return func([=](T now, T) { return finite(now) && now < value; });
+        case ScanCompare::Changed:
+            return func([=](T now, T before) { return finite(now) && now != before; });
+        case ScanCompare::Unchanged:
+            return func([=](T now, T before) { return now == before; });
+        case ScanCompare::Increased:
+            return func([=](T now, T before) { return finite(now) && now > before; });
+        case ScanCompare::Decreased:
+            return func([=](T now, T before) { return finite(now) && now < before; });
+        case ScanCompare::IncreasedBy:
+            return func(
+                [=](T now, T before) { return std::abs((now - before) - value) <= tolerance; });
+        case ScanCompare::DecreasedBy:
+            return func(
+                [=](T now, T before) { return std::abs((before - now) - value) <= tolerance; });
+        case ScanCompare::Unknown:
+        default:
+            return func([=](T now, T) { return finite(now); });
+        }
+    } else {
+        using U = std::make_unsigned_t<T>;
+        switch (query.compare) {
+        case ScanCompare::Equal:
+            return func([=](T now, T) { return now == value; });
+        case ScanCompare::NotEqual:
+            return func([=](T now, T) { return now != value; });
+        case ScanCompare::GreaterThan:
+            return func([=](T now, T) { return now > value; });
+        case ScanCompare::LessThan:
+            return func([=](T now, T) { return now < value; });
+        case ScanCompare::Changed:
+            return func([=](T now, T before) { return now != before; });
+        case ScanCompare::Unchanged:
+            return func([=](T now, T before) { return now == before; });
+        case ScanCompare::Increased:
+            return func([=](T now, T before) { return now > before; });
+        case ScanCompare::Decreased:
+            return func([=](T now, T before) { return now < before; });
+        case ScanCompare::IncreasedBy:
+            return func([=](T now, T before) {
+                return now > before && static_cast<U>(static_cast<U>(now) - static_cast<U>(before)) ==
+                                           static_cast<U>(value);
+            });
+        case ScanCompare::DecreasedBy:
+            return func([=](T now, T before) {
+                return now < before && static_cast<U>(static_cast<U>(before) - static_cast<U>(now)) ==
+                                           static_cast<U>(value);
+            });
+        case ScanCompare::Unknown:
+        default:
+            return func([](T, T) { return true; });
+        }
+    }
+}
+
+/// Reads as much of a block as is still mapped. Pages that are not come back as zero and are
+/// listed in `missing`.
+bool ReadMapped(MemorySource& source, u64 address, u8* data, std::size_t size,
+                std::vector<u64>& missing) {
+    missing.clear();
+    if (source.Read(address, data, size)) {
+        return true;
+    }
+    bool any = false;
+    for (u64 at = address; at < address + size;) {
+        const u64 next = std::min<u64>((at & ~(PageSize - 1)) + PageSize, address + size);
+        if (source.Read(at, data + (at - address), static_cast<std::size_t>(next - at))) {
+            any = true;
+        } else {
+            std::memset(data + (at - address), 0, static_cast<std::size_t>(next - at));
+            missing.push_back(at & ~(PageSize - 1));
+        }
+        at = next;
+    }
+    return any;
+}
+
+bool IsMissing(const std::vector<u64>& missing, u64 address) {
+    return std::binary_search(missing.begin(), missing.end(), address & ~(PageSize - 1));
+}
+
+/// Tests every place of a block; returns how many pass
+template <typename T, typename Test>
+std::size_t TestBlock(const u8* now, const u8* before, std::size_t size,
+                      const std::vector<u64>& candidates, std::vector<u64>& out, Test&& test) {
+    const std::size_t places = size / sizeof(T);
+    const std::size_t words = (places + 63) / 64;
+    out.assign(words, 0);
+    std::size_t kept = 0;
+    for (std::size_t word = 0; word < words; ++word) {
+        const u64 allowed = candidates.empty() ? ~u64{0} : candidates[word];
+        if (allowed == 0) {
+            continue;
+        }
+        const std::size_t first = word * 64;
+        const std::size_t in_word = std::min<std::size_t>(64, places - first);
+        u64 bits = 0;
+        for (std::size_t i = 0; i < in_word; ++i) {
+            T a;
+            T b;
+            std::memcpy(&a, now + (first + i) * sizeof(T), sizeof(T));
+            std::memcpy(&b, before + (first + i) * sizeof(T), sizeof(T));
+            bits |= static_cast<u64>(test(a, b)) << i;
+        }
+        bits &= allowed;
+        out[word] = bits;
+        kept += static_cast<std::size_t>(std::popcount(bits));
+    }
+    return kept;
+}
+
+/// Takes the places in unmapped pages out of the candidates; returns how many there were
+template <typename T>
+std::size_t DropMissing(std::vector<u64>& candidates, u64 address, std::size_t size,
+                        const std::vector<u64>& missing) {
+    std::size_t dropped = 0;
+    for (const u64 page : missing) {
+        const u64 begin = std::max(page, address);
+        const u64 end = std::min<u64>(page + PageSize, address + size);
+        for (u64 at = begin; at + sizeof(T) <= end; at += sizeof(T)) {
+            const std::size_t place = static_cast<std::size_t>((at - address) / sizeof(T));
+            const u64 bit = u64{1} << (place % 64);
+            if (candidates[place / 64] & bit) {
+                candidates[place / 64] &= ~bit;
+                ++dropped;
+            }
+        }
+    }
+    return dropped;
+}
+
+template <typename Func>
+void ForEachBit(const std::vector<u64>& words, Func&& func) {
+    for (std::size_t word = 0; word < words.size(); ++word) {
+        for (u64 bits = words[word]; bits != 0; bits &= bits - 1) {
+            func(word * 64 + static_cast<std::size_t>(std::countr_zero(bits)));
+        }
+    }
+}
+
+bool IsAllZero(const u8* data, std::size_t size) {
+    return size == 0 || (data[0] == 0 && std::memcmp(data, data + 1, size - 1) == 0);
+}
+
+u64 TotalSize(const std::vector<MemoryRegionExtents>& regions) {
+    u64 total = 0;
+    for (const auto& region : regions) {
+        total += region.size;
+    }
+    return total;
+}
+
+std::string Hex8(u64 value) {
+    constexpr std::string_view digits = "0123456789ABCDEF";
+    std::string out(8, '0');
+    for (std::size_t i = 0; i < 8; ++i) {
+        out[7 - i] = digits[(value >> (i * 4)) & 0xF];
+    }
+    return out;
+}
+
+std::string ShortHex(u64 value) {
+    char buffer[16];
+    const auto end = std::to_chars(buffer, buffer + sizeof(buffer), value, 16).ptr;
+    std::string out(buffer, end);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return out;
+}
+
+std::string_view Trim(std::string_view text) {
+    const auto begin = text.find_first_not_of(" \t\r\n");
+    if (begin == std::string_view::npos) {
+        return {};
+    }
+    return text.substr(begin, text.find_last_not_of(" \t\r\n") - begin + 1);
+}
+
+} // Anonymous namespace
+
+std::size_t ValueSize(ValueType type) {
+    return Dispatch(type, [](auto zero) { return sizeof(zero); });
+}
+
+bool IsFloat(ValueType type) {
+    return type == ValueType::F32 || type == ValueType::F64;
+}
+
+std::optional<ValueBits> ParseValue(ValueType type, std::string_view text) {
+    text = Trim(text);
+    if (text.starts_with('+')) {
+        text.remove_prefix(1);
+    }
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    return Dispatch(type, [&](auto zero) -> std::optional<ValueBits> {
+        using T = decltype(zero);
+        const auto parse = [](std::string_view digits, auto& out, auto... args) {
+            const auto [end, error] =
+                std::from_chars(digits.data(), digits.data() + digits.size(), out, args...);
+            return error == std::errc{} && end == digits.data() + digits.size();
+        };
+        if constexpr (std::is_floating_point_v<T>) {
+            T value{};
+            if (!parse(text, value) || !std::isfinite(value)) {
+                return std::nullopt;
+            }
+            return ToBits(value);
+        } else {
+            if (text.starts_with("0x") || text.starts_with("0X")) {
+                // Hexadecimal gives the bytes as they are, for signed types too
+                std::make_unsigned_t<T> value{};
+                if (!parse(text.substr(2), value, 16)) {
+                    return std::nullopt;
+                }
+                return ToBits(value);
+            }
+            T value{};
+            if (!parse(text, value)) {
+                return std::nullopt;
+            }
+            return ToBits(value);
+        }
+    });
+}
+
+std::string FormatValue(ValueType type, ValueBits bits) {
+    return Dispatch(type, [&](auto zero) {
+        using T = decltype(zero);
+        char buffer[400];
+        const auto end = std::to_chars(buffer, buffer + sizeof(buffer), FromBits<T>(bits)).ptr;
+        return std::string(buffer, end);
+    });
+}
+
+bool NeedsValue(ScanCompare compare) {
+    switch (compare) {
+    case ScanCompare::Equal:
+    case ScanCompare::NotEqual:
+    case ScanCompare::GreaterThan:
+    case ScanCompare::LessThan:
+    case ScanCompare::IncreasedBy:
+    case ScanCompare::DecreasedBy:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool NeedsPrevious(ScanCompare compare) {
+    switch (compare) {
+    case ScanCompare::Changed:
+    case ScanCompare::Unchanged:
+    case ScanCompare::Increased:
+    case ScanCompare::Decreased:
+    case ScanCompare::IncreasedBy:
+    case ScanCompare::DecreasedBy:
+        return true;
+    default:
+        return false;
+    }
+}
+
+double FloatTolerance(std::string_view typed) {
+    typed = Trim(typed);
+    if (typed.find_first_of("eE") != std::string_view::npos) {
+        return 0.0;
+    }
+    const auto point = typed.find('.');
+    const auto decimals = point == std::string_view::npos ? 0 : typed.size() - point - 1;
+    return 0.5 * std::pow(10.0, -static_cast<double>(decimals));
+}
+
+MemorySearch::MemorySearch(std::filesystem::path temp_dir_, std::size_t list_limit_)
+    : temp_dir{std::move(temp_dir_)}, list_limit{list_limit_} {}
+
+MemorySearch::~MemorySearch() = default;
+
+void MemorySearch::Reset() {
+    active = false;
+    count = 0;
+    list = {};
+    chunks = {};
+    snapshot.reset();
+}
+
+MemorySearch::File MemorySearch::OpenTemp() const {
+    // Two are open at once during a next scan
+    static std::atomic<u32> serial{0};
+    std::error_code error;
+    std::filesystem::create_directories(temp_dir, error);
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path = temp_dir / ("memory_search_" + std::to_string(stamp) + "_" +
+                                  std::to_string(serial++) + ".tmp");
+#ifdef _WIN32
+    // T: kept in memory while there is room, D: deleted when closed
+    File file{_wfopen(path.c_str(), L"w+bTD")};
+#else
+    File file{std::fopen(path.c_str(), "w+b")};
+    std::filesystem::remove(path, error);
+#endif
+    if (file) {
+        std::setvbuf(file.get(), nullptr, _IONBF, 0);
+    }
+    return file;
+}
+
+ScanStatus MemorySearch::First(MemorySource& source,
+                               const std::vector<MemoryRegionExtents>& regions, ValueType type_,
+                               const ScanQuery& query, ScanProgress& progress) {
+    Reset();
+    type = type_;
+    const ScanStatus status = Dispatch(type, [&](auto zero) {
+        using T = decltype(zero);
+        if (query.compare != ScanCompare::Unknown) {
+            const auto listed = FirstImpl<T>(source, regions, query, progress, false);
+            if (listed != ScanStatus::DiskFull) {
+                return listed;
+            }
+        }
+        // Too many for the list (or all of them asked for)
+        return FirstImpl<T>(source, regions, query, progress, true);
+    });
+    if (status == ScanStatus::Ok) {
+        active = true;
+    } else {
+        Reset();
+    }
+    return status;
+}
+
+template <typename T>
+ScanStatus MemorySearch::FirstImpl(MemorySource& source,
+                                   const std::vector<MemoryRegionExtents>& regions,
+                                   const ScanQuery& query, ScanProgress& progress, bool to_file) {
+    list.clear();
+    chunks.clear();
+    count = 0;
+    progress.done = 0;
+    progress.total = TotalSize(regions);
+    if (to_file) {
+        // Leave room for everything else on the disk
+        constexpr u64 Spare = u64{2} << 30;
+        std::error_code error;
+        std::filesystem::create_directories(temp_dir, error);
+        const auto space = std::filesystem::space(temp_dir, error);
+        if (error || space.available < progress.total + Spare) {
+            return ScanStatus::DiskFull;
+        }
+        snapshot = OpenTemp();
+        if (!snapshot) {
+            return ScanStatus::DiskFull;
+        }
+    }
+    std::vector<u8> now(ChunkSize);
+    std::vector<u64> missing;
+    std::vector<u64> found;
+    u64 read_bytes = 0;
+    for (const auto& region : regions) {
+        for (u64 offset = 0; offset < region.size; offset += ChunkSize) {
+            if (progress.cancel) {
+                return ScanStatus::Cancelled;
+            }
+            const u64 address = region.base + offset;
+            const std::size_t size =
+                static_cast<std::size_t>(std::min<u64>(ChunkSize, region.size - offset));
+            progress.done += size;
+            if (!ReadMapped(source, address, now.data(), size, missing)) {
+                continue;
+            }
+            read_bytes += size;
+            std::size_t kept = WithTest<T>(query, [&](auto test) {
+                return TestBlock<T>(now.data(), now.data(), size, {}, found, test);
+            });
+            kept -= DropMissing<T>(found, address, size, missing);
+            if (kept == 0) {
+                continue;
+            }
+            count += kept;
+            if (!to_file) {
+                if (count > list_limit) {
+                    return ScanStatus::DiskFull; // (First tries again with the file)
+                }
+                ForEachBit(found, [&](std::size_t place) {
+                    T value;
+                    std::memcpy(&value, now.data() + place * sizeof(T), sizeof(T));
+                    list.push_back({address + place * sizeof(T), ToBits(value)});
+                });
+                continue;
+            }
+            const bool zero = IsAllZero(now.data(), size);
+            if (!zero && std::fwrite(now.data(), 1, size, snapshot.get()) != size) {
+                return ScanStatus::DiskFull;
+            }
+            chunks.push_back({address, static_cast<u32>(size), zero,
+                              kept == size / sizeof(T) ? std::vector<u64>{} : found});
+        }
+    }
+    if (read_bytes == 0) {
+        return ScanStatus::GameGone;
+    }
+    if (to_file && !ShrinkToList<T>()) {
+        return ScanStatus::DiskFull;
+    }
+    return ScanStatus::Ok;
+}
+
+ScanStatus MemorySearch::Next(MemorySource& source, const ScanQuery& query,
+                              ScanProgress& progress) {
+    if (!active) {
+        return ScanStatus::GameGone;
+    }
+    return Dispatch(type,
+                    [&](auto zero) { return NextImpl<decltype(zero)>(source, query, progress); });
+}
+
+template <typename T>
+ScanStatus MemorySearch::NextImpl(MemorySource& source, const ScanQuery& query,
+                                  ScanProgress& progress) {
+    progress.done = 0;
+    std::vector<u64> missing;
+    bool read_any = false;
+
+    if (chunks.empty()) {
+        progress.total = list.size();
+        std::vector<Item> kept;
+        std::vector<u8> window(WindowSize);
+        const bool finished = WithTest<T>(query, [&](auto test) {
+            for (std::size_t i = 0; i < list.size();) {
+                if (progress.cancel) {
+                    return false;
+                }
+                const u64 start = list[i].address;
+                std::size_t end = i + 1;
+                while (end < list.size() && list[end].address + sizeof(T) - start <= WindowSize) {
+                    ++end;
+                }
+                const std::size_t size =
+                    static_cast<std::size_t>(list[end - 1].address + sizeof(T) - start);
+                if (ReadMapped(source, start, window.data(), size, missing)) {
+                    read_any = true;
+                    for (std::size_t j = i; j < end; ++j) {
+                        T now;
+                        std::memcpy(&now, window.data() + (list[j].address - start), sizeof(T));
+                        if (test(now, FromBits<T>(list[j].previous)) &&
+                            !IsMissing(missing, list[j].address)) {
+                            kept.push_back({list[j].address, ToBits(now)});
+                        }
+                    }
+                }
+                i = end;
+                progress.done = i;
+            }
+            return true;
+        });
+        if (!finished) {
+            return ScanStatus::Cancelled;
+        }
+        if (!read_any && !list.empty()) {
+            return ScanStatus::GameGone;
+        }
+        list = std::move(kept);
+        count = list.size();
+        return ScanStatus::Ok;
+    }
+
+    u64 total = 0;
+    for (const auto& chunk : chunks) {
+        total += chunk.size;
+    }
+    progress.total = total;
+    File next = OpenTemp();
+    if (!next) {
+        return ScanStatus::DiskFull;
+    }
+    std::vector<Chunk> next_chunks;
+    std::vector<u8> now(ChunkSize);
+    std::vector<u8> before(ChunkSize);
+    std::vector<u64> found;
+    u64 next_count = 0;
+    std::rewind(snapshot.get());
+    for (const auto& chunk : chunks) {
+        if (progress.cancel) {
+            return ScanStatus::Cancelled;
+        }
+        progress.done += chunk.size;
+        if (chunk.zero) {
+            std::memset(before.data(), 0, chunk.size);
+        } else if (std::fread(before.data(), 1, chunk.size, snapshot.get()) != chunk.size) {
+            return ScanStatus::DiskFull;
+        }
+        if (!ReadMapped(source, chunk.address, now.data(), chunk.size, missing)) {
+            continue;
+        }
+        read_any = true;
+        std::size_t kept = WithTest<T>(query, [&](auto test) {
+            return TestBlock<T>(now.data(), before.data(), chunk.size, chunk.candidates, found,
+                                test);
+        });
+        kept -= DropMissing<T>(found, chunk.address, chunk.size, missing);
+        if (kept == 0) {
+            continue;
+        }
+        next_count += kept;
+        const bool zero = IsAllZero(now.data(), chunk.size);
+        if (!zero && std::fwrite(now.data(), 1, chunk.size, next.get()) != chunk.size) {
+            return ScanStatus::DiskFull;
+        }
+        next_chunks.push_back({chunk.address, chunk.size, zero,
+                               kept == chunk.size / sizeof(T) ? std::vector<u64>{} : found});
+    }
+    if (!read_any) {
+        return ScanStatus::GameGone;
+    }
+    chunks = std::move(next_chunks);
+    snapshot = std::move(next);
+    count = next_count;
+    return ShrinkToList<T>() ? ScanStatus::Ok : ScanStatus::DiskFull;
+}
+
+template <typename T>
+bool MemorySearch::ShrinkToList() {
+    if (count > list_limit) {
+        return true;
+    }
+    std::vector<Item> items;
+    items.reserve(static_cast<std::size_t>(count));
+    std::vector<u8> data(ChunkSize);
+    std::rewind(snapshot.get());
+    for (const auto& chunk : chunks) {
+        if (chunk.zero) {
+            std::memset(data.data(), 0, chunk.size);
+        } else if (std::fread(data.data(), 1, chunk.size, snapshot.get()) != chunk.size) {
+            return false;
+        }
+        const auto add = [&](std::size_t place) {
+            T value;
+            std::memcpy(&value, data.data() + place * sizeof(T), sizeof(T));
+            items.push_back({chunk.address + place * sizeof(T), ToBits(value)});
+        };
+        if (chunk.candidates.empty()) {
+            for (std::size_t place = 0; place < chunk.size / sizeof(T); ++place) {
+                add(place);
+            }
+        } else {
+            ForEachBit(chunk.candidates, add);
+        }
+    }
+    list = std::move(items);
+    chunks = {};
+    snapshot.reset();
+    return true;
+}
+
+std::vector<u64> MemorySearch::Results(std::size_t max) const {
+    std::vector<u64> out;
+    out.reserve(static_cast<std::size_t>(std::min<u64>(max, count)));
+    for (const auto& item : list) {
+        if (out.size() == max) {
+            return out;
+        }
+        out.push_back(item.address);
+    }
+    const std::size_t size = ValueSize(type);
+    for (const auto& chunk : chunks) {
+        for (std::size_t place = 0; place < chunk.size / size; ++place) {
+            if (out.size() == max) {
+                return out;
+            }
+            if (chunk.candidates.empty() ||
+                (chunk.candidates[place / 64] >> (place % 64) & 1) != 0) {
+                out.push_back(chunk.address + place * size);
+            }
+        }
+    }
+    return out;
+}
+
+PointerSearchResult FindPointers(MemorySource& source,
+                                 const std::vector<MemoryRegionExtents>& regions,
+                                 const MemoryRegionExtents& main, u64 target,
+                                 const PointerSearchOptions& options, ScanProgress& progress) {
+    struct Node {
+        u64 address{};
+        /// The node its pointer leads to, and how far past the pointer that is
+        std::size_t next{};
+        u32 offset{};
+    };
+    const auto in_main = [&](u64 address) {
+        return address >= main.base && address - main.base < main.size;
+    };
+
+    PointerSearchResult result;
+    if (in_main(target)) {
+        result.paths.push_back({target - main.base, {}});
+        return result;
+    }
+    const u64 region_total = TotalSize(regions);
+    progress.done = 0;
+    progress.total = region_total * options.max_depth;
+
+    // Backwards from the target: whatever points a little before a node leads to it. Each level
+    // is one pass over the memory.
+    std::vector<Node> nodes{{target, 0, 0}};
+    std::unordered_set<u64> seen{target};
+    std::size_t level_begin = 0;
+    std::vector<u64> buffer(ChunkSize / sizeof(u64));
+    std::vector<u64> missing;
+    constexpr std::size_t MaxPerLevel = 2'000'000;
+    // Which pages a pointer has to lead to, hashed: rejects nearly every value at once
+    constexpr u64 FilterBits = 1 << 22;
+    std::vector<u64> filter(FilterBits / 64);
+
+    for (u32 depth = 0; depth < options.max_depth; ++depth) {
+        std::vector<std::pair<u64, std::size_t>> frontier;
+        for (std::size_t i = level_begin; i < nodes.size(); ++i) {
+            if (!in_main(nodes[i].address)) {
+                frontier.emplace_back(nodes[i].address, i);
+            }
+        }
+        if (frontier.empty()) {
+            break;
+        }
+        if (frontier.size() > options.max_frontier) {
+            // Objects are small: the nearest pointers are the likeliest
+            std::nth_element(frontier.begin(), frontier.begin() + options.max_frontier,
+                             frontier.end(), [&](const auto& a, const auto& b) {
+                                 return nodes[a.second].offset < nodes[b.second].offset;
+                             });
+            frontier.resize(options.max_frontier);
+            result.truncated = true;
+        }
+        std::sort(frontier.begin(), frontier.end());
+        std::fill(filter.begin(), filter.end(), 0);
+        for (const auto& [address, node] : frontier) {
+            const u64 lowest = address > options.max_offset ? address - options.max_offset : 0;
+            for (u64 page = lowest / PageSize; page <= address / PageSize; ++page) {
+                filter[(page % FilterBits) / 64] |= u64{1} << (page % 64);
+            }
+        }
+        const u64 highest = frontier.back().first;
+        const u64 lowest = frontier.front().first > options.max_offset
+                               ? frontier.front().first - options.max_offset
+                               : 1;
+
+        level_begin = nodes.size();
+        bool read_any = false;
+        for (const auto& region : regions) {
+            for (u64 offset = 0; offset < region.size; offset += ChunkSize) {
+                if (progress.cancel) {
+                    result.status = ScanStatus::Cancelled;
+                    return result;
+                }
+                const u64 base = region.base + offset;
+                const std::size_t size =
+                    static_cast<std::size_t>(std::min<u64>(ChunkSize, region.size - offset));
+                progress.done += size;
+                // (Missing pages read as zero, which is no pointer)
+                if (!ReadMapped(source, base, reinterpret_cast<u8*>(buffer.data()), size,
+                                missing)) {
+                    continue;
+                }
+                read_any = true;
+                for (std::size_t i = 0; i < size / sizeof(u64); ++i) {
+                    const u64 value = buffer[i];
+                    if (value < lowest || value > highest) {
+                        continue;
+                    }
+                    const u64 page = value / PageSize;
+                    if ((filter[(page % FilterBits) / 64] >> (page % 64) & 1) == 0) {
+                        continue;
+                    }
+                    const auto it = std::lower_bound(
+                        frontier.begin(), frontier.end(), value,
+                        [](const auto& entry, u64 wanted) { return entry.first < wanted; });
+                    if (it == frontier.end() || it->first - value > options.max_offset) {
+                        continue;
+                    }
+                    const u64 address = base + i * sizeof(u64);
+                    if (nodes.size() - level_begin >= MaxPerLevel) {
+                        result.truncated = true;
+                        continue;
+                    }
+                    if (seen.insert(address).second) {
+                        nodes.push_back({address, it->second, static_cast<u32>(it->first - value)});
+                    }
+                }
+            }
+        }
+        if (!read_any) {
+            result.status = ScanStatus::GameGone;
+            return result;
+        }
+        for (std::size_t i = level_begin; i < nodes.size(); ++i) {
+            if (!in_main(nodes[i].address)) {
+                continue;
+            }
+            PointerPath path{nodes[i].address - main.base, {}};
+            for (std::size_t at = i; at != 0; at = nodes[at].next) {
+                path.offsets.push_back(nodes[at].offset);
+            }
+            result.paths.push_back(std::move(path));
+        }
+        if (result.paths.size() >= options.max_results) {
+            break;
+        }
+    }
+    std::stable_sort(result.paths.begin(), result.paths.end(),
+                     [](const PointerPath& a, const PointerPath& b) {
+                         const auto sum = [](const PointerPath& path) {
+                             u64 total = 0;
+                             for (const u32 offset : path.offsets) {
+                                 total += offset;
+                             }
+                             return total;
+                         };
+                         return a.offsets.size() != b.offsets.size()
+                                    ? a.offsets.size() < b.offsets.size()
+                                    : sum(a) < sum(b);
+                     });
+    if (result.paths.size() > options.max_results) {
+        result.paths.resize(options.max_results);
+        result.truncated = true;
+    }
+    progress.done = progress.total.load();
+    return result;
+}
+
+std::optional<u64> ResolvePointer(MemorySource& source, u64 main_base, const PointerPath& path) {
+    u64 address = main_base + path.main_offset;
+    for (const u32 offset : path.offsets) {
+        u64 value = 0;
+        if (!source.Read(address, &value, sizeof(value)) || value == 0) {
+            return std::nullopt;
+        }
+        address = value + offset;
+    }
+    return address;
+}
+
+std::string FormatPointer(const PointerPath& path) {
+    std::string out = "main+" + ShortHex(path.main_offset);
+    for (const u32 offset : path.offsets) {
+        out = "[" + out + "]+" + ShortHex(offset);
+    }
+    return out;
+}
+
+std::string PointerCheat(const PointerPath& path, ValueType type, ValueBits value) {
+    if (path.offsets.empty()) {
+        return StaticCheat(CheatRegion::Main, path.main_offset, type, value).value_or("");
+    }
+    // Register F follows the pointers:
+    // 580F00AA AAAAAAAA: F = [main + A], 580F1000 AAAAAAAA: F = [F + A]
+    std::string out =
+        "580F00" + Hex8(path.main_offset >> 32).substr(6) + " " + Hex8(path.main_offset) + "\n";
+    for (std::size_t i = 0; i + 1 < path.offsets.size(); ++i) {
+        out += "580F1000 " + Hex8(path.offsets[i]) + "\n";
+    }
+    // 780F0000 VVVVVVVV: F += V, 6T0F0000 VVVVVVVV VVVVVVVV: [F] = V
+    if (path.offsets.back() != 0) {
+        out += "780F0000 " + Hex8(path.offsets.back()) + "\n";
+    }
+    out += "6" + std::to_string(ValueSize(type)) + "0F0000 " + Hex8(value >> 32) + " " +
+           Hex8(value) + "\n";
+    return out;
+}
+
+std::optional<std::string> StaticCheat(CheatRegion region, u64 offset, ValueType type,
+                                       ValueBits value) {
+    if (offset >= u64{1} << 40) {
+        return std::nullopt;
+    }
+    // 0TMR00AA AAAAAAAA VVVVVVVV (VVVVVVVV): [region + R + A] = V
+    std::string out = "0" + std::to_string(ValueSize(type)) +
+                      std::to_string(static_cast<u32>(region)) + "000" +
+                      Hex8(offset >> 32).substr(6) + " " + Hex8(offset) + " ";
+    if (ValueSize(type) == 8) {
+        out += Hex8(value >> 32) + " ";
+    }
+    return out + Hex8(value) + "\n";
+}
+
+std::string UniqueCheatName(std::string_view file_text, std::string_view wanted) {
+    std::string name;
+    for (const char c : Trim(wanted)) {
+        if (c == '[' || c == '{') {
+            name += '(';
+        } else if (c == ']' || c == '}') {
+            name += ')';
+        } else if (static_cast<unsigned char>(c) >= 0x20) {
+            name += c;
+        }
+    }
+    if (name.empty()) {
+        name = "Cheat";
+    }
+    std::string unique = name;
+    for (u32 i = 2; file_text.find("[" + unique + "]") != std::string_view::npos; ++i) {
+        unique = name + " (" + std::to_string(i) + ")";
+    }
+    return unique;
+}
+
+std::string AppendCheat(std::string_view file_text, std::string_view name, std::string_view code) {
+    std::string out{file_text};
+    if (!out.empty()) {
+        out += out.ends_with('\n') ? "\n" : "\n\n";
+    }
+    out += '[';
+    out += name;
+    out += "]\n";
+    out += code;
+    return out;
+}
+
+} // namespace Core::Memory

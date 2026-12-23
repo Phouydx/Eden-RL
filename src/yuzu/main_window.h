@@ -58,6 +58,7 @@ class WaitTreeWidget;
 class PerformanceOverlay;
 class RLMonitor;
 class RuntimeCheatMenu;
+class CheatEditor;
 enum class GameListOpenTarget;
 enum class DumpRomFSTarget;
 class GameListPlaceholder;
@@ -273,6 +274,7 @@ private:
     void UpdateMenuState();
     void RefreshRuntimeCheats();
     void ClearRuntimeCheats();
+    void OpenCheatEditor();
 
     void SetupPrepareForSleep();
 
@@ -558,6 +560,7 @@ private:
 
     QActionGroup* game_size_actions;
     std::unique_ptr<RuntimeCheatMenu> runtime_cheat_menu;
+    CheatEditor* cheat_editor = nullptr;
 
     // Debugger panes
     ControllerDialog* controller_dialog = nullptr;
