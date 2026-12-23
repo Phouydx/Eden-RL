@@ -95,7 +95,7 @@ std::optional<CodePatch> ReadIps(std::span<const std::uint8_t> data, std::string
     };
 
     while (remaining() >= offset_size) {
-        if (std::equal(eof.begin(), eof.end(), data.begin() + pos))
+        if (std::equal(eof.begin(), eof.end(), data.subspan(pos).begin()))
             return patch;
         const std::uint32_t offset = read_be(offset_size);
         if (remaining() < 2)

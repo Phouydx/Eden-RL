@@ -28,7 +28,8 @@ public:
 
     std::uint32_t U32() {
         const auto* p = Take(4);
-        return p[0] | p[1] << 8 | p[2] << 16 | std::uint32_t{p[3]} << 24;
+        return std::uint32_t{p[0]} | std::uint32_t{p[1]} << 8 | std::uint32_t{p[2]} << 16 |
+               std::uint32_t{p[3]} << 24;
     }
 
     std::int32_t S32() {
