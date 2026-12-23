@@ -57,6 +57,7 @@ class QHBoxLayout;
 class WaitTreeWidget;
 class PerformanceOverlay;
 class RLMonitor;
+class RuntimeCheatMenu;
 enum class GameListOpenTarget;
 enum class DumpRomFSTarget;
 class GameListPlaceholder;
@@ -178,9 +179,6 @@ public:
     void AcceptDropEvent(QDropEvent* event);
 
     std::filesystem::path GetShortcutPath(QtCommon::Game::ShortcutTarget target);
-
-protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
 
@@ -559,7 +557,7 @@ private:
     QString startup_icon_theme;
 
     QActionGroup* game_size_actions;
-    std::vector<QAction*> runtime_cheat_actions;
+    std::unique_ptr<RuntimeCheatMenu> runtime_cheat_menu;
 
     // Debugger panes
     ControllerDialog* controller_dialog = nullptr;
