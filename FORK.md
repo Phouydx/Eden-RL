@@ -74,6 +74,10 @@ intervals are not measurements of input latency or displayed frames.
   NVIDIA) sized their temporary buffer for one layer and put every region at offset 0, so layered
   copies wrote past the end of the buffer. They are now sized for all layers with one offset each.
 - Depth blits always use nearest filtering, as Vulkan requires.
+- The game's GPU "wait for idle" command is now a real memory barrier, so data written by one pass
+  is visible to the next. Before, only the first wait did anything. This targets surfaces that
+  briefly draw black, such as water in Tears of the Kingdom. Based on the same fix in upstream Eden
+  (#4859).
 - GPU-decoded texture uploads read only the image's own bytes instead of the whole (power-of-two)
   staging buffer, which read up to twice the image size past its mapping.
 - *Configure > Debug > Log GPU Image Diagnostics* (off by default) logs, rate-limited, under
