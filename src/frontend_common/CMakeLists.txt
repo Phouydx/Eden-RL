@@ -14,7 +14,12 @@ add_library(frontend_common STATIC
     play_time_manager.cpp
     play_time_manager.h
     settings_generator.h settings_generator.cpp
-    mod_manager.h mod_manager.cpp)
+    mod_manager.h mod_manager.cpp
+    mod_translator/address_map.h mod_translator/address_map.cpp
+    mod_translator/code_patch.h mod_translator/code_patch.cpp
+    mod_translator/compatibility.h mod_translator/compatibility.cpp
+    mod_translator/merge_builder.h mod_translator/merge_builder.cpp
+    mod_translator/tkmm_library.h mod_translator/tkmm_library.cpp)
 
 if (ENABLE_UPDATE_CHECKER)
     target_link_libraries(frontend_common PRIVATE httplib::httplib)
