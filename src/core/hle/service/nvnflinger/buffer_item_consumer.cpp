@@ -15,8 +15,21 @@
 
 namespace Service::android {
 
-BufferItemConsumer::BufferItemConsumer(std::shared_ptr<BufferQueueConsumer> consumer_)
-    : ConsumerBase{std::move(consumer_)} {}
+BufferItemConsumer::BufferItemConsumer(std::shared_ptr<BufferQueueConsumer> consumer_,
+                                       std::shared_ptr<FrameAvailableHook> hook)
+    : ConsumerBase{std::move(consumer_)}, frame_available_hook{std::move(hook)} {}
+
+void BufferItemConsumer::OnFrameAvailable(const BufferItem&) {
+    if (frame_available_hook) {
+        frame_available_hook->Notify();
+    }
+}
+
+void BufferItemConsumer::OnFrameReplaced(const BufferItem&) {
+    if (frame_available_hook) {
+        frame_available_hook->Notify();
+    }
+}
 
 Status BufferItemConsumer::AcquireBuffer(BufferItem* item, std::chrono::nanoseconds present_when,
                                          bool wait_for_fence) {

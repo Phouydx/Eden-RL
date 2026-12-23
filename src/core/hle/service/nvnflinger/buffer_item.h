@@ -41,6 +41,7 @@ public:
     bool acquire_called{};
     bool transform_to_display_inverse{};
     s32 swap_interval{};
+    s64 queued_at_ns{}; ///< Host time the game queued this frame, for the lag meter.
 };
 
 } // namespace Service::android

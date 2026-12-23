@@ -13,6 +13,7 @@ add_executable(tests
     common/param_package.cpp
     common/range_map.cpp
     common/ring_buffer.cpp
+    common/rl_latency.cpp
     common/scratch_buffer.cpp
     common/undefined_fix.cpp
     common/unique_function.cpp

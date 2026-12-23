@@ -153,6 +153,7 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
     // A map will sort the data for us
     std::map<u32, QWidget*> normal_hold{};
     std::map<u32, ConfigurationShared::Widget*> redline_hold{};
+    ConfigurationShared::Widget* low_latency = nullptr;
     const std::vector<u32> redline_ids{
         Settings::values.rl_profile.Id(),   Settings::values.rl_reserve.Id(),
         Settings::values.rl_flow.Id(),      Settings::values.rl_pace.Id(),
@@ -173,7 +174,10 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
 
         const auto id = setting->Id();
 
-        if (std::find(redline_ids.begin(), redline_ids.end(), id) != redline_ids.end()) {
+        if (id == Settings::values.rl_low_latency.Id()) {
+            // Not part of the profile presets, so it must stay out of redline_hold.
+            low_latency = widget;
+        } else if (std::find(redline_ids.begin(), redline_ids.end(), id) != redline_ids.end()) {
             redline_hold.emplace(id, widget);
         } else {
             normal_hold.emplace(id, widget);
@@ -199,6 +203,10 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
                 widget->combobox->setToolTipDuration(15000);
             }
             redline_layout->addWidget(widget);
+        }
+        if (low_latency) {
+            low_latency->setToolTipDuration(15000);
+            redline_layout->addWidget(low_latency);
         }
         if (redline_hold.size() == redline_ids.size()) {
             ConnectRedLine(redline_hold, redline_group);

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/redline.h"
+#include "common/rl_latency.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/frontend/emu_window.h"
@@ -180,7 +181,8 @@ void PresentManager::Present(Frame* frame) {
             present_queue.push_back(frame);
             frame_cv.notify_one();
         });
-        if (Settings::ActiveResponse() != Settings::RLResponse::Existing) {
+        if (Settings::ActiveResponse() != Settings::RLResponse::Existing ||
+            Settings::LowLatencyActive()) {
             scheduler.DispatchWork();
         }
     } else {
@@ -499,6 +501,7 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     // Present
     swapchain.Mark(VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
     swapchain.Present(render_semaphore);
+    RL::Latency::meter.RecordPresent(frame->queued_at_ns);
 }
 
 } // namespace Vulkan

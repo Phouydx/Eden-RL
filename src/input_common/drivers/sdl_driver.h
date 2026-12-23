@@ -8,7 +8,9 @@
 
 #include <atomic>
 #include <mutex>
+#include <stop_token>
 #include <thread>
+#include <vector>
 #include <ankerl/unordered_dense.h>
 
 #include <SDL.h>
@@ -39,7 +41,11 @@ public:
     /// Unregisters SDL device factories and shut them down.
     ~SDLDriver() override;
 
-    void PumpEvents() const;
+    void PumpEvents();
+
+    /// Reads controllers on a dedicated high priority thread instead of in PumpEvents, so that a
+    /// busy user interface cannot delay input.
+    void SetFastPolling(bool enable);
 
     /// Handle SDL_Events for joysticks from SDL_PollEvent
     void HandleGameControllerEvent(const SDL_Event& event);
@@ -77,6 +83,11 @@ private:
 
     /// Needs to be called before SDL_QuitSubSystem.
     void CloseJoysticks();
+
+    /// Called by SDL for every event, on the thread that is updating SDL.
+    static int SDLEventWatcher(void* user_data, SDL_Event* event);
+
+    void FastPollThread(std::stop_token token);
 
     /// Takes all vibrations from the queue and sends the command to the controller
     void SendVibrations();
@@ -126,5 +137,12 @@ private:
     std::atomic<bool> initialized = false;
 
     std::thread vibration_thread;
+
+    std::atomic<bool> fast_polling = false;
+    std::atomic<std::thread::id> fast_poll_id{};
+    std::vector<SDL_Event> fast_events;   ///< Only touched by the fast polling thread.
+    std::mutex device_events_mutex;
+    std::vector<SDL_Event> device_events; ///< Connections, handled in PumpEvents.
+    std::jthread fast_poll_thread;
 };
 } // namespace InputCommon

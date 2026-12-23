@@ -3,6 +3,7 @@
 
 // Qt on macOS doesn't define VMA shit
 #include <boost/algorithm/string/split.hpp>
+#include "common/redline.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "frontend_common/settings_generator.h"
@@ -2294,6 +2295,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    input_subsystem->SetFastPolling(false);
     if (rl_monitor) {
         rl_monitor->Stop();
     }
@@ -3163,6 +3165,7 @@ void MainWindow::OnMenuRecentFile() {
 }
 
 void MainWindow::OnStartGame() {
+    input_subsystem->SetFastPolling(Settings::LowLatencyActive());
     PreventOSSleep();
     if (rl_monitor) {
         rl_monitor->Start();

@@ -268,4 +268,14 @@ bool Container::ComposeOnDisplay(s32* out_swap_interval, f32* out_compose_speed_
                                              display_id);
 }
 
+void Container::ComposeOnDisplayEarly(u64 display_id) {
+    std::scoped_lock lk{m_lock};
+    m_surface_flinger->ComposeDisplayEarly(display_id);
+}
+
+void Container::SetFrameAvailableCallback(std::function<void()> callback) {
+    // No m_lock: the callback has its own, and the conductor clears it while shutting down.
+    m_surface_flinger->SetFrameAvailableCallback(std::move(callback));
+}
+
 } // namespace Service::VI

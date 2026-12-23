@@ -38,4 +38,8 @@ inline RLResponse ActiveResponse() {
     return ResolveResponse(values.rl_profile.GetValue(), values.rl_response.GetValue());
 }
 
+inline bool LowLatencyActive() {
+    return values.rl_low_latency.GetValue();
+}
+
 } // namespace Settings

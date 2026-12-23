@@ -167,6 +167,9 @@ public:
     /// Signals SDL driver for new input events
     void PumpEvents() const;
 
+    /// Reads SDL controllers on their own high priority thread while enabled.
+    void SetFastPolling(bool enable) const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

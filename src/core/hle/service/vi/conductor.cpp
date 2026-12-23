@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/redline.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -17,7 +18,8 @@ constexpr auto FrameNs = std::chrono::nanoseconds{1000000000 / 60};
 namespace Service::VI {
 
 Conductor::Conductor(Core::System& system, Container& container, DisplayList& displays)
-    : m_system(system), m_container(container) {
+    : m_system(system), m_container(container),
+      m_low_latency(system.IsMulticore() && Settings::LowLatencyActive()) {
     displays.ForEachDisplay([&](Display& display) {
         m_vsync_managers.insert({display.GetId(), VsyncManager{}});
     });
@@ -27,12 +29,18 @@ Conductor::Conductor(Core::System& system, Container& container, DisplayList& di
             "ScreenComposition",
             [this](s64 time,
                    std::chrono::nanoseconds ns_late) -> std::optional<std::chrono::nanoseconds> {
+                m_vsync_pending = true;
                 m_signal.Set();
                 return std::chrono::nanoseconds(this->GetNextTicks());
             });
 
         system.CoreTiming().ScheduleLoopingEvent(FrameNs, FrameNs, m_event);
         m_thread = std::jthread([this](std::stop_token token) { this->VsyncThread(token); });
+
+        if (m_low_latency) {
+            // Composing waits for the GPU thread, so only wake our own thread from the game's.
+            m_container.SetFrameAvailableCallback([this] { m_signal.Set(); });
+        }
     } else {
         m_event = Core::Timing::CreateEvent(
             "ScreenComposition",
@@ -47,6 +55,10 @@ Conductor::Conductor(Core::System& system, Container& container, DisplayList& di
 }
 
 Conductor::~Conductor() {
+    if (m_low_latency) {
+        m_container.SetFrameAvailableCallback({});
+    }
+
     m_system.CoreTiming().UnscheduleEvent(m_event);
 
     if (m_system.IsMulticore()) {
@@ -74,8 +86,17 @@ void Conductor::ProcessVsync() {
     }
 }
 
+void Conductor::ProcessEarlyFrames() {
+    for (const auto& [display_id, manager] : m_vsync_managers) {
+        m_container.ComposeOnDisplayEarly(display_id);
+    }
+}
+
 void Conductor::VsyncThread(std::stop_token token) {
     Common::SetCurrentThreadName("VSyncThread");
+    if (m_low_latency) {
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
+    }
 
     while (!token.stop_requested()) {
         m_signal.Wait();
@@ -84,7 +105,13 @@ void Conductor::VsyncThread(std::stop_token token) {
             return;
         }
 
-        this->ProcessVsync();
+        if (m_vsync_pending.exchange(false)) {
+            this->ProcessVsync();
+        }
+        if (m_low_latency) {
+            // Also runs right after a tick, for a frame that was queued behind the last one.
+            this->ProcessEarlyFrames();
+        }
     }
 }
 

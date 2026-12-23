@@ -18,6 +18,8 @@
 #include <QVBoxLayout>
 
 #include "common/fs/path_util.h"
+#include "common/redline.h"
+#include "common/rl_latency.h"
 #include "common/rl_metrics.h"
 
 class RLMonitor final : public QDialog {
@@ -95,6 +97,11 @@ public:
         layout->addWidget(selector);
         layout->addWidget(chart, 1);
         layout->addWidget(stats);
+        latency->setToolTip(
+            tr("Eden hold: from the game finishing a frame to Eden handing it to the graphics "
+               "driver.\nController: how often it reports. Move a stick to measure it.\nLag "
+               "inside the game, the driver and the display is not included."));
+        layout->addWidget(latency);
         layout->addWidget(record);
         path->setTextFormat(Qt::PlainText);
         path->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -126,6 +133,7 @@ public:
         }
         dropped = 0;
         RL::Enable(true);
+        RL::Latency::meter.Enable(true);
         record->setEnabled(true);
         timer.start(250);
         Refresh();
@@ -136,6 +144,7 @@ public:
             return;
         }
         timer.stop();
+        RL::Latency::meter.Enable(false);
         Consume(RL::Drain(true));
         FinishCsv();
         record->setEnabled(false);
@@ -173,6 +182,20 @@ private:
                            .arg(Number(history.size() >= 100 ? summary.low1 : 0))
                            .arg(Number(history.size() >= 1000 ? summary.low01 : 0))
                            .arg(dropped));
+        RefreshLatency();
+    }
+
+    void RefreshLatency() {
+        const auto lag = RL::Latency::meter.Summarize();
+        const auto rate = lag.reports >= 20 && lag.report_ms > 0
+                              ? tr("%1 Hz (every %2 ms)")
+                                    .arg(1000.0 / lag.report_ms, 0, 'f', 0)
+                                    .arg(Number(lag.report_ms))
+                              : tr("move a stick");
+        latency->setText(tr("Ultra low latency: %1\n"
+                            "Eden hold: %2 ms   |   Slowest 1%: %3 ms\nController: %4")
+                             .arg(Settings::LowLatencyActive() ? tr("On") : tr("Off"),
+                                  Number(lag.hold_mean_ms), Number(lag.hold_worst_ms), rate));
     }
 
     void StartCsv() {
@@ -220,6 +243,7 @@ private:
 
     void Collect() {
         Consume(RL::Drain());
+        RefreshLatency();
     }
 
     void Consume(const RL::Batch& batch) {
@@ -248,6 +272,7 @@ private:
     QComboBox* selector = new QComboBox(this);
     Chart* chart = new Chart(this);
     QLabel* stats = new QLabel(this);
+    QLabel* latency = new QLabel(this);
     QPushButton* record = new QPushButton(tr("Start CSV"), this);
     QLabel* path = new QLabel(this);
     QTimer timer;

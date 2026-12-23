@@ -4,10 +4,13 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <optional>
 
 #include <boost/container/small_vector.hpp>
 
+#include "common/redline.h"
+#include "common/settings.h"
 #include "core/hle/service/nvdrv/devices/nvdisp_disp0.h"
 #include "core/hle/service/nvnflinger/buffer_item.h"
 #include "core/hle/service/nvnflinger/buffer_item_consumer.h"
@@ -20,6 +23,12 @@ namespace Service::Nvnflinger {
 namespace {
 
 s32 NormalizeSwapInterval(f32* out_speed_scale, s32 swap_interval) {
+    if (swap_interval == 0 && Settings::LowLatencyActive()) {
+        // The game turned its own vsync off. Do not double the vsync clock: games and mods that do
+        // this for lower latency still time their logic from it.
+        return 1;
+    }
+
     if (swap_interval <= 0) {
         // As an extension, treat nonpositive swap interval as speed multiplier.
         if (out_speed_scale) {
@@ -39,6 +48,24 @@ s32 NormalizeSwapInterval(f32* out_speed_scale, s32 swap_interval) {
     }
 
     return swap_interval;
+}
+
+HwcLayer MakeHwcLayer(const Layer& layer, const android::BufferItem& item, bool is_new) {
+    const auto& igbp_buffer = *item.graphic_buffer;
+    return HwcLayer{
+        .buffer_handle = igbp_buffer.BufferId(),
+        .offset = igbp_buffer.Offset(),
+        .format = igbp_buffer.ExternalFormat(),
+        .width = igbp_buffer.Width(),
+        .height = igbp_buffer.Height(),
+        .stride = igbp_buffer.Stride(),
+        .z_index = layer.z_index,
+        .blending = layer.blending,
+        .transform = static_cast<android::BufferTransformFlags>(item.transform),
+        .crop_rect = item.crop,
+        .acquire_fence = item.fence,
+        .queued_at_ns = is_new ? item.queued_at_ns : 0,
+    };
 }
 
 } // namespace
@@ -110,22 +137,10 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 
         const auto& buffer = m_framebuffers[consumer_id];
         const auto& item = buffer.item;
-        const auto& igbp_buffer = *item.graphic_buffer;
 
         if (layer->visible) {
-            composition_stack.emplace_back(HwcLayer{
-                .buffer_handle = igbp_buffer.BufferId(),
-                .offset = igbp_buffer.Offset(),
-                .format = igbp_buffer.ExternalFormat(),
-                .width = igbp_buffer.Width(),
-                .height = igbp_buffer.Height(),
-                .stride = igbp_buffer.Stride(),
-                .z_index = layer->z_index,
-                .blending = layer->blending,
-                .transform = static_cast<android::BufferTransformFlags>(item.transform),
-                .crop_rect = item.crop,
-                .acquire_fence = item.fence,
-            });
+            composition_stack.emplace_back(
+                MakeHwcLayer(*layer, item, result == CacheStatus::BufferAcquired));
         }
 
         // Overlay layers run at their own framerate independently of the game.
@@ -207,6 +222,50 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     }
 
     return 1;
+}
+
+void HardwareComposer::ComposeEarlyLocked(Display& display,
+                                          Nvidia::Devices::nvdisp_disp0& nvdisp) {
+    boost::container::small_vector<HwcLayer, 2> composition_stack;
+    boost::container::small_vector<Layer*, 2> release_now;
+    bool has_new_frame = false;
+
+    for (auto& layer : display.stack.layers) {
+        // Overlays and hidden layers stay on the vsync tick.
+        if (!layer->visible) {
+            continue;
+        }
+        // A frame acquired since the last tick is still held, so this takes at most one new frame
+        // per swap interval and cannot speed the game up.
+        const bool is_new = !layer->is_overlay &&
+                            this->CacheFramebufferLocked(*layer, layer->consumer_id) ==
+                                CacheStatus::BufferAcquired;
+        has_new_frame |= is_new;
+
+        const auto it = m_framebuffers.find(layer->consumer_id);
+        if (it == m_framebuffers.end()) {
+            continue;
+        }
+        composition_stack.emplace_back(MakeHwcLayer(*layer, it->second.item, is_new));
+        if (is_new && it->second.item.swap_interval == 0) {
+            // The game does not want to wait for vsync, so return its buffer right away.
+            release_now.push_back(layer.get());
+        }
+    }
+
+    if (!has_new_frame) {
+        return;
+    }
+
+    std::stable_sort(composition_stack.begin(), composition_stack.end(),
+                     [](const HwcLayer& l, const HwcLayer& r) { return l.z_index < r.z_index; });
+    nvdisp.Composite(composition_stack);
+
+    for (auto* const layer : release_now) {
+        auto& framebuffer = m_framebuffers[layer->consumer_id];
+        layer->buffer_item_consumer->ReleaseBuffer(framebuffer.item, android::Fence::NoFence());
+        framebuffer.is_acquired = false;
+    }
 }
 
 void HardwareComposer::RemoveLayerLocked(Display& display, ConsumerId consumer_id) {

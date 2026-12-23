@@ -34,6 +34,7 @@ struct Frame {
     vk::CommandBuffer cmdbuf;
     vk::Semaphore render_ready;
     vk::Fence present_done;
+    s64 queued_at_ns{}; ///< When the game queued the newest frame in this image.
 };
 
 class PresentManager {

@@ -19,7 +19,8 @@
 namespace Service::Nvnflinger {
 
 SurfaceFlinger::SurfaceFlinger(Core::System& system, HosBinderDriverServer& server)
-    : m_system(system), m_server(server), m_context(m_system, "SurfaceFlinger") {
+    : m_system(system), m_server(server), m_context(m_system, "SurfaceFlinger"),
+      m_frame_available_hook(std::make_shared<android::FrameAvailableHook>()) {
     nvdrv = m_system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv:s", true)->GetModule();
     disp_fd = nvdrv->Open("/dev/nvdisp_disp0", {});
 }
@@ -49,6 +50,18 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
     return true;
 }
 
+void SurfaceFlinger::ComposeDisplayEarly(u64 display_id) {
+    auto* const display = this->FindDisplay(display_id);
+    if (display && display->stack.HasLayers()) {
+        m_composer.ComposeEarlyLocked(*display,
+                                      *nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd));
+    }
+}
+
+void SurfaceFlinger::SetFrameAvailableCallback(std::function<void()> callback) {
+    m_frame_available_hook->Set(std::move(callback));
+}
+
 void SurfaceFlinger::CreateLayer(s32 consumer_binder_id) {
     auto binder = std::static_pointer_cast<android::BufferQueueConsumer>(
         m_server.TryGetBinder(consumer_binder_id));
@@ -56,7 +69,8 @@ void SurfaceFlinger::CreateLayer(s32 consumer_binder_id) {
         return;
     }
 
-    auto buffer_item_consumer = std::make_shared<android::BufferItemConsumer>(std::move(binder));
+    auto buffer_item_consumer = std::make_shared<android::BufferItemConsumer>(
+        std::move(binder), m_frame_available_hook);
     buffer_item_consumer->Connect(false);
 
     m_layers.layers.emplace_back(

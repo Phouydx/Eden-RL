@@ -491,6 +491,12 @@ void InputSubsystem::PumpEvents() const {
     impl->PumpEvents();
 }
 
+void InputSubsystem::SetFastPolling([[maybe_unused]] bool enable) const {
+#ifdef HAVE_SDL2
+    impl->sdl->SetFastPolling(enable);
+#endif
+}
+
 std::string GenerateKeyboardParam(int key_code) {
     Common::ParamPackage param;
     param.Set("engine", "keyboard");

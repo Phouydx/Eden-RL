@@ -465,6 +465,10 @@ struct Values {
     SwitchableSetting<RLChoice, true> rl_forge{linkage, RLChoice::Follow, "rl_forge",
                                                Category::RendererAdvanced};
 
+    // Independent of rl_profile: trades smoothness (and possibly tearing) for less input lag.
+    SwitchableSetting<bool> rl_low_latency{linkage, false, "rl_low_latency",
+                                           Category::RendererAdvanced};
+
     SwitchableSetting<NvdecEmulation> nvdec_emulation{linkage, NvdecEmulation::Gpu,
                                                       "nvdec_emulation", Category::RendererAdvanced};
 

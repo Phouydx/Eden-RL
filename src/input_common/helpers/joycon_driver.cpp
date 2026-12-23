@@ -6,6 +6,7 @@
 
 #include "common/input.h"
 #include "common/logging.h"
+#include "common/rl_latency.h"
 #include "common/scope_exit.h"
 #include "common/swap.h"
 #include "common/thread.h"
@@ -163,6 +164,8 @@ void JoyconDriver::InputThread(std::stop_token stop_token) {
         }
 
         if (IsPayloadCorrect(status, buffer)) {
+            // Offset, so that these ids never match an SDL joystick id.
+            RL::Latency::meter.RecordInput(0x10000 + static_cast<s64>(port));
             OnNewData(buffer);
         }
 

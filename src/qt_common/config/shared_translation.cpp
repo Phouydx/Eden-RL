@@ -230,6 +230,13 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "that is still required. Renderer debugging disables Forge so diagnostic output "
               "remains accurate.<br>Incompatible or unavailable modules fall back to the existing "
               "shader pipeline path.</qt>"));
+    INSERT(Settings, rl_low_latency, tr("Ultra low latency"),
+           tr("<qt><b>Ultra low latency</b><br>For fighting and rhythm games. Shows each frame as "
+              "soon as the game finishes it, keeps the display queue as short as possible, and "
+              "reads controllers on their own thread. Game speed does not change.<br>The "
+              "tradeoff is less even frame pacing, and possible tearing on graphics drivers "
+              "without Mailbox VSync. It overrides the FIFO VSync modes and frame pacing.<br>"
+              "Best set per game. Changes apply on the next game start.</qt>"));
     INSERT(Settings, skip_cpu_inner_invalidation, tr("Skip CPU Inner Invalidation"),
            tr("Skips certain cache invalidations during memory updates, reducing CPU usage and "
               "improving latency. This may cause soft-crashes."));

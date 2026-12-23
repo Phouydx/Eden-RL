@@ -67,6 +67,15 @@ static VkPresentModeKHR ChooseSwapPresentMode(bool has_imm, bool has_mailbox,
             return mode;
         }
     }();
+    if (Settings::LowLatencyActive() && (setting == Settings::VSyncMode::Fifo ||
+                                         setting == Settings::VSyncMode::FifoRelaxed)) {
+        // FIFO shows every queued image in turn, so each waiting image adds a whole refresh.
+        if (has_mailbox) {
+            setting = Settings::VSyncMode::Mailbox;
+        } else if (has_imm) {
+            setting = Settings::VSyncMode::Immediate;
+        }
+    }
     if (setting == Settings::VSyncMode::Immediate && !has_imm) {
         setting = Settings::VSyncMode::Mailbox;
     }
@@ -357,6 +366,10 @@ bool Swapchain::AcquireNextImage() {
     }
 
     const auto wait_with_frame_pacing = [this] {
+    if (Settings::LowLatencyActive()) {
+        scheduler.Wait(resource_ticks[image_index]);
+        return;
+    }
     switch (Settings::values.frame_pacing_mode.GetValue()) {
     case Settings::FramePacingMode::Target_Auto:
         scheduler.Wait(resource_ticks[image_index]);

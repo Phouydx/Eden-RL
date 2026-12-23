@@ -81,6 +81,24 @@ intervals are not measurements of input latency or displayed frames.
   buffer and GPU reads that touch unmapped memory, with address ranges that match the
   `Unmapped Device ReadBlock` errors (which now also print their end address).
 
+### Ultra low latency mode (experimental)
+
+- *Graphics-RL > Ultra low latency*, off by default. Best set per game (right-click the game >
+  Properties). It applies the next time the game starts and needs multicore CPU emulation.
+- A finished frame is shown as soon as the game hands it over, instead of on the next tick of a
+  free-running 60 Hz clock. The game still gets its buffer back on that tick, so its speed does not
+  change.
+- VSync uses Mailbox where the driver has it, else Immediate, which can tear. Frame pacing is
+  skipped. Frames can look less even than with the mode off.
+- Controllers read through SDL are polled about every millisecond on their own high-priority
+  thread, so a busy window no longer delays input. The rate a controller reports at, over Bluetooth
+  or cable, is still set by the controller and Windows.
+- A game or mod that turns its own VSync off keeps its normal clock instead of running at double
+  speed, and may render as fast as the PC allows.
+- *View > RL-Monitor* shows how long Eden holds a finished frame before giving it to the graphics
+  driver, and how often the controller reports. It does not see delay inside the game, the driver
+  or the display.
+
 ### Two cores, one file
 
 - The launcher `Eden-RL.exe` contains two deflate-compressed cores: a Zen 4/5 core

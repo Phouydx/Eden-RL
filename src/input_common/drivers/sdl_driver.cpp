@@ -6,10 +6,15 @@
 #include "common/logging.h"
 #include "common/math_util.h"
 #include "common/param_package.h"
+#include "common/rl_latency.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "common/vector_math.h"
 #include "input_common/drivers/sdl_driver.h"
+
+#ifdef _WIN32
+#include "common/windows/timer_resolution.h"
+#endif
 
 namespace InputCommon {
 
@@ -24,8 +29,15 @@ Common::UUID GetGUID(SDL_Joystick* joystick) {
 }
 } // Anonymous namespace
 
-static int SDLEventWatcher(void* user_data, SDL_Event* event) {
+int SDLDriver::SDLEventWatcher(void* user_data, SDL_Event* event) {
     auto* const sdl_state = static_cast<SDLDriver*>(user_data);
+
+    if (sdl_state->fast_poll_id.load() == std::this_thread::get_id()) {
+        // SDL holds its joystick lock here. Handling the event now could deadlock against the
+        // user interface, which takes the driver's locks first.
+        sdl_state->fast_events.push_back(*event);
+        return 0;
+    }
 
     sdl_state->HandleGameControllerEvent(*event);
 
@@ -420,13 +432,86 @@ void SDLDriver::CloseJoystick(SDL_Joystick* sdl_joystick) {
     }
 }
 
-void SDLDriver::PumpEvents() const {
-    if (initialized) {
+void SDLDriver::PumpEvents() {
+    if (!initialized) {
+        return;
+    }
+    if (!fast_polling) {
         SDL_PumpEvents();
+    }
+
+    // Controllers found by the fast polling thread are still opened and closed on this one.
+    std::vector<SDL_Event> events;
+    {
+        std::scoped_lock lock{device_events_mutex};
+        events.swap(device_events);
+    }
+    for (const auto& event : events) {
+        HandleGameControllerEvent(event);
     }
 }
 
+void SDLDriver::SetFastPolling(bool enable) {
+    if (!initialized || enable == fast_polling) {
+        return;
+    }
+    if (!enable) {
+        fast_poll_thread = {};
+        fast_polling = false;
+        return;
+    }
+    if (Settings::values.enable_raw_input) {
+        // Raw input needs the message loop of the thread that set SDL up.
+        LOG_INFO(Input, "Low latency controller thread is not used with raw input");
+        return;
+    }
+    fast_polling = true;
+    fast_poll_thread = std::jthread([this](std::stop_token token) { FastPollThread(token); });
+}
+
+void SDLDriver::FastPollThread(std::stop_token token) {
+    Common::SetCurrentThreadName("SDL_FastPoll");
+    Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
+    fast_poll_id = std::this_thread::get_id();
+    LOG_INFO(Input, "Low latency controller thread started");
+
+    while (!token.stop_requested()) {
+        SDL_JoystickUpdate();
+        for (const auto& event : fast_events) {
+            if (event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
+                std::scoped_lock lock{device_events_mutex};
+                device_events.push_back(event);
+            } else {
+                HandleGameControllerEvent(event);
+            }
+        }
+        fast_events.clear();
+#ifdef _WIN32
+        Common::Windows::SleepForOneTick();
+#else
+        std::this_thread::sleep_for(std::chrono::microseconds{500});
+#endif
+    }
+
+    fast_poll_id = std::thread::id{};
+}
+
 void SDLDriver::HandleGameControllerEvent(const SDL_Event& event) {
+    switch (event.type) {
+    case SDL_JOYBUTTONUP:
+    case SDL_JOYBUTTONDOWN:
+    case SDL_JOYHATMOTION:
+    case SDL_JOYAXISMOTION:
+    case SDL_CONTROLLERSENSORUPDATE:
+        // The joystick id is the first field after the common header in all of these.
+        RL::Latency::meter.RecordInput(event.type == SDL_CONTROLLERSENSORUPDATE
+                                           ? event.csensor.which
+                                           : event.jdevice.which);
+        break;
+    default:
+        break;
+    }
+
     switch (event.type) {
     case SDL_JOYBUTTONUP: {
         if (const auto joystick = GetSDLJoystickBySDLID(event.jbutton.which)) {
@@ -558,6 +643,7 @@ SDLDriver::SDLDriver(std::string input_engine_) : InputEngine(std::move(input_en
 }
 
 SDLDriver::~SDLDriver() {
+    SetFastPolling(false);
     CloseJoysticks();
     SDL_DelEventWatch(&SDLEventWatcher, this);
 

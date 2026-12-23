@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -80,6 +81,8 @@ private:
 
 public:
     bool ComposeOnDisplay(s32* out_swap_interval, f32* out_compose_speed_scale, u64 display_id);
+    void ComposeOnDisplayEarly(u64 display_id);
+    void SetFrameAvailableCallback(std::function<void()> callback);
 
 private:
     std::mutex m_lock{};

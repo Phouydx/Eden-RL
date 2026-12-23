@@ -192,6 +192,10 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     RenderScreenshot(framebuffers);
     Frame* frame = present_manager.GetRenderFrame();
+    frame->queued_at_ns = 0;
+    for (const auto& framebuffer : framebuffers) {
+        frame->queued_at_ns = (std::max)(frame->queued_at_ns, framebuffer.queued_at_ns);
+    }
 
     scheduler.RequestOutsideRenderPassOperationContext();
     blit_swapchain.DrawToFrame(rasterizer, frame, framebuffers,

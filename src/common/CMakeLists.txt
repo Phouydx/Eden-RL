@@ -98,6 +98,7 @@ add_library(
     range_sets.h
     range_sets.inc
     ring_buffer.h
+    rl_latency.h
     ${CMAKE_CURRENT_BINARY_DIR}/scm_rev.cpp
     scm_rev.h
     scope_exit.h

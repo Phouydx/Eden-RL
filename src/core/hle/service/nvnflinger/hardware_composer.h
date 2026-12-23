@@ -26,6 +26,10 @@ public:
 
     u32 ComposeLocked(f32* out_speed_scale, Display& display,
                       Nvidia::Devices::nvdisp_disp0& nvdisp);
+
+    /// Low latency mode: shows newly queued game frames between two vsync ticks. The buffer is
+    /// still handed back to the game on the next tick, so the game keeps its normal speed.
+    void ComposeEarlyLocked(Display& display, Nvidia::Devices::nvdisp_disp0& nvdisp);
     void RemoveLayerLocked(Display& display, ConsumerId consumer_id);
 
 private:

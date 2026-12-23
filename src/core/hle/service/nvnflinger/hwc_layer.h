@@ -35,6 +35,7 @@ struct HwcLayer {
     android::BufferTransformFlags transform;
     Common::Rectangle<int> crop_rect;
     android::Fence acquire_fence;
+    s64 queued_at_ns; ///< Zero when this layer repeats a frame that was already shown.
 };
 
 } // namespace Service::Nvnflinger
