@@ -367,6 +367,15 @@ void MemorySearch::Reset() {
     snapshot.reset();
 }
 
+u64 MemorySearch::DiskRoom() const {
+    // Leave room for everything else on the disk
+    constexpr u64 Spare = u64{2} << 30;
+    std::error_code error;
+    std::filesystem::create_directories(temp_dir, error);
+    const auto space = std::filesystem::space(temp_dir, error);
+    return error || space.available < Spare ? 0 : space.available - Spare;
+}
+
 MemorySearch::File MemorySearch::OpenTemp() const {
     // Two are open at once during a next scan
     static std::atomic<u32> serial{0};
@@ -422,12 +431,7 @@ ScanStatus MemorySearch::FirstImpl(MemorySource& source,
     progress.done = 0;
     progress.total = TotalSize(regions);
     if (to_file) {
-        // Leave room for everything else on the disk
-        constexpr u64 Spare = u64{2} << 30;
-        std::error_code error;
-        std::filesystem::create_directories(temp_dir, error);
-        const auto space = std::filesystem::space(temp_dir, error);
-        if (error || space.available < progress.total + Spare) {
+        if (DiskRoom() < progress.total) {
             return ScanStatus::DiskFull;
         }
         snapshot = OpenTemp();
@@ -552,6 +556,8 @@ ScanStatus MemorySearch::NextImpl(MemorySource& source, const ScanQuery& query,
         total += chunk.size;
     }
     progress.total = total;
+    // (Most searches keep far less than they start with, so the room is checked on the way)
+    u64 room = DiskRoom();
     File next = OpenTemp();
     if (!next) {
         return ScanStatus::DiskFull;
@@ -586,8 +592,12 @@ ScanStatus MemorySearch::NextImpl(MemorySource& source, const ScanQuery& query,
         }
         next_count += kept;
         const bool zero = IsAllZero(now.data(), chunk.size);
-        if (!zero && std::fwrite(now.data(), 1, chunk.size, next.get()) != chunk.size) {
-            return ScanStatus::DiskFull;
+        if (!zero) {
+            if (room < chunk.size ||
+                std::fwrite(now.data(), 1, chunk.size, next.get()) != chunk.size) {
+                return ScanStatus::DiskFull;
+            }
+            room -= chunk.size;
         }
         next_chunks.push_back({chunk.address, chunk.size, zero,
                                kept == chunk.size / sizeof(T) ? std::vector<u64>{} : found});

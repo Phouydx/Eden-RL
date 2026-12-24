@@ -155,6 +155,8 @@ private:
                          const ScanQuery& query, ScanProgress& progress, bool to_file);
     template <typename T>
     ScanStatus NextImpl(MemorySource& source, const ScanQuery& query, ScanProgress& progress);
+    /// Bytes that may still be written
+    [[nodiscard]] u64 DiskRoom() const;
     [[nodiscard]] File OpenTemp() const;
     /// Moves the candidates to the list when there are few enough
     template <typename T>

@@ -74,7 +74,8 @@ void StandardVmCallbacks::MemoryReadUnsafe(VAddr address, void* data, u64 size) 
         return;
     }
 
-    process.GetMemory().ReadBlock(address, data, size);
+    // (Unsafe: without waiting for the GPU, which must not hold up the timing thread)
+    process.GetMemory().ReadBlockUnsafe(address, data, size);
 }
 
 void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64 size) {
@@ -87,7 +88,8 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
     // has nothing to write or to invalidate
     std::array<u8, 16> current{};
     const bool have_current =
-        size <= current.size() && process.GetMemory().ReadBlock(address, current.data(), size);
+        size <= current.size() &&
+        process.GetMemory().ReadBlockUnsafe(address, current.data(), size);
     if (have_current && std::memcmp(current.data(), data, size) == 0) {
         return;
     }
