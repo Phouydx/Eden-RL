@@ -36,6 +36,7 @@ public:
 
     /// Before the game's memory goes away: stops a search that is running
     void OnGameStopping();
+    void OnGameStarted();
 
 signals:
     /// The cheat files were read again. `added` is the name of a cheat to turn on, or empty.
@@ -59,6 +60,7 @@ private:
     QWidget* BuildPointerTab();
     QWidget* BuildSavedPanel();
 
+    [[nodiscard]] std::optional<Core::Memory::GameMemoryInfo> RunningGame() const;
     void Refresh();
     void OnGameChanged(const std::optional<Core::Memory::GameMemoryInfo>& now);
     void UpdateButtons();
@@ -73,6 +75,7 @@ private:
     void ShowResults();
     void AddSelectedResults();
     void AddAddress();
+    void Follow(Entry& entry);
     void AddEntry(u64 address, Core::Memory::ValueType type);
 
     void ShowEntries();
@@ -103,12 +106,15 @@ private:
     QTimer refresh_timer;
     std::thread worker;
     bool busy{};
+    bool stopping{};
     Core::Memory::ScanProgress progress;
     Core::Memory::MemorySearch search;
     Core::Memory::ScanStatus scan_status{};
     std::vector<u64> results;
     std::vector<Entry> entries;
     Core::Memory::PointerSearchResult pointers;
+    /// Written by the search while it runs
+    Core::Memory::PointerSearchResult found_pointers;
 
     QLabel* game_label{};
     QComboBox* type_box{};

@@ -174,16 +174,9 @@ private:
     File snapshot;
 };
 
-/// A way to find an address again after the game restarts:
-/// [[main + main_offset] + offsets[0]] + offsets[1] ...
-struct PointerPath {
-    u64 main_offset{};
-    std::vector<u32> offsets;
-
-    bool operator==(const PointerPath&) const = default;
-};
-
 struct PointerSearchOptions {
+    /// 8, or 4 in a 32-bit game
+    u32 pointer_size{8};
     u32 max_depth{4};
     u32 max_offset{0x1000};
     std::size_t max_results{2000};

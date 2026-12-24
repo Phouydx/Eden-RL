@@ -1629,6 +1629,7 @@ void MainWindow::OpenCheatEditor() {
     if (!cheat_editor) {
         cheat_editor = new CheatEditor(*QtCommon::system, this);
         connect(this, &MainWindow::EmulationStopping, cheat_editor, &CheatEditor::OnGameStopping);
+        connect(this, &MainWindow::EmulationStarting, cheat_editor, &CheatEditor::OnGameStarted);
         connect(cheat_editor, &CheatEditor::CheatsReloaded, this, [this](const QString& added) {
             RefreshRuntimeCheats();
             if (added.isEmpty() || !runtime_cheat_menu) {
@@ -1636,7 +1637,8 @@ void MainWindow::OpenCheatEditor() {
             }
             const auto& cheats = runtime_cheat_menu->Cheats();
             const auto it = std::find_if(cheats.begin(), cheats.end(), [&](const auto& cheat) {
-                return cheat.name == added.toStdString();
+                return cheat.type == Core::Memory::CheatMenuEntryType::Cheat &&
+                       cheat.name == added.toStdString();
             });
             if (it != cheats.end() && !it->enabled) {
                 runtime_cheat_menu->Toggle(it->id);
@@ -1661,8 +1663,9 @@ void MainWindow::RefreshRuntimeCheats() {
         // The remembered states go to the runtime first, so the menu opens with them
         QSettings cheat_state{CheatStateFile(), QSettings::IniFormat};
         cheat_state.beginGroup(title_group);
+        const auto keys = CheatStateKeys(cheats);
         for (const auto& cheat : cheats) {
-            const QString key = CheatPath(cheats, cheat.id);
+            const QString& key = keys[cheat.id];
             if (cheat.type == CheatMenuEntryType::Cheat && !cheat.is_master &&
                 cheat_state.contains(key)) {
                 QtCommon::system->SetCheatEnabled(cheat.id, cheat_state.value(key).toBool());
@@ -1670,15 +1673,19 @@ void MainWindow::RefreshRuntimeCheats() {
         }
         cheat_state.endGroup();
         cheats = QtCommon::system->GetRuntimeCheats();
-        // Every change is saved at once, so Enable All, Disable All and groups persist too
-        const auto changed = [title_group](const std::vector<RuntimeCheatInfo>& now) {
+        // Every change is saved at once, so Enable All, Disable All and groups persist too. Only
+        // what changed: the rest keeps following "enable cheats by default".
+        const auto changed = [title_group, keys,
+                              before = cheats](const std::vector<RuntimeCheatInfo>& now) mutable {
             QSettings state{CheatStateFile(), QSettings::IniFormat};
             state.beginGroup(title_group);
             for (const auto& cheat : now) {
-                if (cheat.type == CheatMenuEntryType::Cheat && !cheat.is_master) {
-                    state.setValue(CheatPath(now, cheat.id), cheat.enabled);
+                if (cheat.type == CheatMenuEntryType::Cheat && !cheat.is_master &&
+                    cheat.enabled != before[cheat.id].enabled) {
+                    state.setValue(keys[cheat.id], cheat.enabled);
                 }
             }
+            before = now;
         };
         runtime_cheat_menu = std::make_unique<RuntimeCheatMenu>(*ui->menu_Cheats, *QtCommon::system,
                                                                 std::move(cheats), changed);

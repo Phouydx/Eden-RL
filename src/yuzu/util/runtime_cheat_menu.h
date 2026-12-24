@@ -19,6 +19,10 @@ class System;
 /// The cheat's name after the names of the groups it is in ("Group \u203a Cheat")
 QString CheatPath(const std::vector<Core::Memory::RuntimeCheatInfo>& cheats, u32 id);
 
+/// What each cheat's state is remembered under, by menu id: its path, numbered from the second
+/// cheat with the same path on (two mods can have a cheat of the same name)
+std::vector<QString> CheatStateKeys(const std::vector<Core::Memory::RuntimeCheatInfo>& cheats);
+
 class RuntimeCheatMenu final : public QObject {
 public:
     /// Called with every cheat's state after the user changed any

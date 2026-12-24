@@ -173,7 +173,7 @@ Cheats are enabled by default, but can be disabled so they don’t affect gamepl
 
 ### Runtime Cheat Controls
 
-* While a game is running, open **Cheats** from the menu bar to toggle individual entries from the loaded cheat files. The menu stays open while toggling entries and is hidden when the running game has no cheats. Runtime changes apply to the current game session only.
+* While a game is running, open **Cheats** from the menu bar to toggle individual entries from the loaded cheat files. The menu stays open while toggling entries and is hidden when the running game has no cheats. Eden-RL remembers the entries you change for each game. The others follow the setting below.
 
 * Use **Configure > System > Core > Enable cheats by default** to choose whether regular cheats start enabled. The setting can also be overridden for an individual game from its **System** settings.
 

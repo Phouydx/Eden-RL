@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,11 +38,26 @@ struct GameMemoryInfo {
     std::array<u8, 0x20> build_id{};
     MemoryRegionExtents main{};
     MemoryRegionExtents heap{};
+    /// 8, or 4 in a 32-bit game
+    u32 pointer_size{8};
+};
+
+/// A way to find an address again after the game restarts:
+/// [[main + main_offset] + offsets[0]] + offsets[1] ...
+struct PointerPath {
+    u64 main_offset{};
+    std::vector<u32> offsets;
+    u32 pointer_size{8};
+
+    bool operator==(const PointerPath&) const = default;
 };
 
 /// A value held in place while the game runs
 struct FrozenValue {
+    /// Not used with a path: that is followed again for each write, because the game may free or
+    /// move the object at any time
     u64 address{};
+    std::optional<PointerPath> path;
     /// 1, 2, 4 or 8
     u32 size{};
     u64 value{};

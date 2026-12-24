@@ -22,6 +22,7 @@
 #include "core/hle/service/sm/sm.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
+#include "core/memory/memory_editor.h"
 #include "hid_core/resource_manager.h"
 #include "hid_core/resources/npad/npad.h"
 
@@ -58,6 +59,17 @@ bool IsExecutable(const Kernel::KProcess& process, VAddr address) {
     }
     return True(info.GetPermission() & Kernel::KMemoryPermission::UserExecute);
 }
+
+class EngineSource final : public MemorySource {
+public:
+    explicit EngineSource(const CheatEngine& engine_) : engine{engine_} {}
+    bool Read(u64 address, void* data, std::size_t size) override {
+        return engine.ReadMemory(address, data, size);
+    }
+
+private:
+    const CheatEngine& engine;
+};
 } // Anonymous namespace
 
 StandardVmCallbacks::StandardVmCallbacks(System& system_, Kernel::KProcess& process_,
@@ -234,6 +246,7 @@ CheatEngine::CheatEngine(System& system_, Kernel::KProcess& process_, CheatList 
         .build_id = build_id_,
         .main = metadata.main_nso_extents,
         .heap = metadata.heap_extents,
+        .pointer_size = process.Is64Bit() ? 8U : 4U,
     };
 }
 
@@ -266,18 +279,33 @@ bool CheatEngine::SetCheatEnabled(u32 id, bool enabled) {
 }
 
 void CheatEngine::Reload(CheatList list) {
-    std::unordered_map<std::string, bool> states;
+    // (Several files can have a cheat of the same name: those are matched in order)
+    std::unordered_map<std::string, std::vector<const CheatEntry*>> before;
+    std::size_t were_on = 0;
     for (const auto& cheat : cheats) {
-        states.insert_or_assign(EntryPath(menu, cheat.cheat_id), cheat.enabled);
+        before[EntryPath(menu, cheat.cheat_id)].push_back(&cheat);
+        were_on += cheat.enabled ? 1 : 0;
     }
+    std::unordered_map<std::string, std::size_t> used;
+    std::size_t still_on = 0;
     for (auto& cheat : list.cheats) {
-        const auto it = states.find(EntryPath(list.menu, cheat.cheat_id));
-        cheat.enabled = cheat.is_master || (it != states.end() ? it->second : cheat.enabled);
+        const std::string path = EntryPath(list.menu, cheat.cheat_id);
+        const auto it = before.find(path);
+        const std::size_t index = used[path]++;
+        const CheatEntry* const old =
+            it != before.end() && index < it->second.size() ? it->second[index] : nullptr;
+        cheat.enabled = cheat.is_master || (old != nullptr ? old->enabled : cheat.enabled);
+        if (old != nullptr && old->enabled && cheat.enabled &&
+            old->definition.opcodes == cheat.definition.opcodes) {
+            ++still_on;
+        }
     }
+    // Only when a cheat went away or changed: putting the code back also undoes what a cheat did
+    // on a button press
+    is_pending_restore = is_pending_restore || still_on != were_on;
     cheats = std::move(list.cheats);
     menu = std::move(list.menu);
     is_pending_reload = true;
-    is_pending_restore = true;
 }
 
 std::vector<MemoryRegionExtents> CheatEngine::GetDataRegions() const {
@@ -347,11 +375,15 @@ void CheatEngine::Execute() {
         return;
     }
 
+    EngineSource source{*this};
     for (const auto& value : frozen) {
+        const auto address = value.path ? ResolvePointer(source, memory_info.main.base, *value.path)
+                                        : std::make_optional(value.address);
         u64 current = 0;
-        if (value.size <= sizeof(current) && ReadMemory(value.address, &current, value.size) &&
+        if (address && value.size <= sizeof(current) &&
+            ReadMemory(*address, &current, value.size) &&
             std::memcmp(&current, &value.value, value.size) != 0) {
-            WriteMemory(value.address, &value.value, value.size);
+            WriteMemory(*address, &value.value, value.size);
         }
     }
     if (tick++ % TicksPerCheatFrame != 0) {

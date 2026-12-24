@@ -174,7 +174,7 @@ CheatEditor::CheatEditor(Core::System& system_, QWidget* parent)
     }
 
     UpdateCompareChoices();
-    OnGameChanged(system.GetGameMemoryInfo());
+    OnGameChanged(RunningGame());
     connect(&refresh_timer, &QTimer::timeout, this, &CheatEditor::Refresh);
     refresh_timer.start(200);
 }
@@ -231,7 +231,8 @@ QWidget* CheatEditor::BuildPointerTab() {
     auto* help = new QLabel(
         tr("Games move values around each time they start. A pointer finds the value again.\n"
            "1. Select a value in the list below and find its pointers.\n"
-           "2. Restart the game, search for the value again and keep it.\n"
+           "2. Stop the game and start it again, but keep this program open: the list is lost when it "
+           "closes. Then search for the value again and keep it.\n"
            "3. Select it, then keep only the pointers that lead to it. Repeat until few are left.\n"
            "4. Use one of them for the value, then save it as a cheat."));
     help->setWordWrap(true);
@@ -342,7 +343,17 @@ QString CheatEditor::Location(u64 address) const {
 
 // The running game
 
+std::optional<GameMemoryInfo> CheatEditor::RunningGame() const {
+    // (The memory outlives the click on Stop for a moment)
+    return stopping ? std::nullopt : system.GetGameMemoryInfo();
+}
+
+void CheatEditor::OnGameStarted() {
+    stopping = false;
+}
+
 void CheatEditor::OnGameStopping() {
+    stopping = true;
     StopTask();
     OnGameChanged(std::nullopt);
 }
@@ -391,7 +402,7 @@ void CheatEditor::OnGameChanged(const std::optional<GameMemoryInfo>& now) {
 }
 
 void CheatEditor::Refresh() {
-    const auto now = system.GetGameMemoryInfo();
+    const auto now = RunningGame();
     if (now.has_value() != game.has_value() || (now && now->session != game->session)) {
         OnGameChanged(now);
     }
@@ -403,25 +414,12 @@ void CheatEditor::Refresh() {
         return;
     }
 
-    // Pointers can lead somewhere else at any time (another area, another weapon)
-    GameSource source{system, game->session};
-    bool moved = false;
-    for (auto& entry : entries) {
-        if (!entry.path) {
-            continue;
-        }
-        const auto address = ResolvePointer(source, game->main.base, *entry.path);
-        if (entry.lost != !address || (address && *address != entry.address)) {
-            entry.lost = !address;
-            entry.address = address.value_or(entry.address);
-            moved = moved || entry.frozen;
-        }
-    }
-    if (moved) {
-        SendFrozen();
-    }
     if (!isVisible()) {
         return;
+    }
+    GameSource source{system, game->session};
+    for (auto& entry : entries) {
+        Follow(entry);
     }
 
     const auto value_text = [this](u64 address, ValueType type) {
@@ -640,6 +638,16 @@ void CheatEditor::AddSelectedResults() {
 
 // Kept values
 
+void CheatEditor::Follow(Entry& entry) {
+    // Pointers can lead somewhere else at any time (another area, another weapon)
+    if (game && entry.path) {
+        GameSource source{system, game->session};
+        const auto address = ResolvePointer(source, game->main.base, *entry.path);
+        entry.lost = !address;
+        entry.address = address.value_or(entry.address);
+    }
+}
+
 void CheatEditor::AddEntry(u64 address, ValueType type) {
     const bool known = std::any_of(entries.begin(), entries.end(), [&](const Entry& entry) {
         return entry.address == address && entry.type == type && !entry.lost;
@@ -729,6 +737,7 @@ void CheatEditor::OnEntryEdited(int row, int column) {
         entry.name = item->text();
         return;
     }
+    Follow(entry);
     if (!game || entry.lost) {
         ShowEntries();
         return;
@@ -770,8 +779,9 @@ void CheatEditor::SendFrozen() {
     }
     std::vector<FrozenValue> frozen;
     for (const auto& entry : entries) {
-        if (entry.frozen && !entry.lost) {
-            frozen.push_back({entry.address, static_cast<u32>(ValueSize(entry.type)),
+        // (The engine follows a pointer itself, and waits while it leads nowhere)
+        if (entry.frozen && (entry.path || !entry.lost)) {
+            frozen.push_back({entry.address, entry.path, static_cast<u32>(ValueSize(entry.type)),
                               entry.frozen_value});
         }
     }
@@ -786,6 +796,7 @@ void CheatEditor::FindPointersToEntry() {
         return;
     }
     PointerSearchOptions options;
+    options.pointer_size = game->pointer_size;
     options.max_depth = static_cast<u32>(depth_box->value());
     options.max_offset = offset_box->currentData().toUInt();
     RunTask(
@@ -793,23 +804,29 @@ void CheatEditor::FindPointersToEntry() {
         [this, options, info = *game, target = entries[static_cast<std::size_t>(row)].address,
          regions = system.GetGameMemoryRegions(game->session)] {
             GameSource source{system, info.session};
-            pointers = FindPointers(source, regions, info.main, target, options, progress);
+            found_pointers = FindPointers(source, regions, info.main, target, options, progress);
         },
         [this] {
-            const auto count = static_cast<int>(pointers.paths.size());
-            if (pointers.status == ScanStatus::Cancelled) {
+            const auto count = found_pointers.paths.size();
+            if (found_pointers.status == ScanStatus::Cancelled) {
                 status_label->setText(tr("Cancelled."));
-            } else if (pointers.status != ScanStatus::Ok) {
+            } else if (found_pointers.status != ScanStatus::Ok) {
                 status_label->setText(tr("The game's memory could not be read."));
             } else if (count == 0) {
                 status_label->setText(
                     tr("No pointers found. Try a greater depth or a larger offset."));
             } else {
                 status_label->setText(
-                    tr("Pointers found: %1%2. Restart the game to see which ones still work.")
+                    tr("Pointers found: %1%2. Stop and start the game, then "
+                       "see which ones still work.")
                         .arg(count)
-                        .arg(pointers.truncated ? tr(" (there are more)") : QString{}));
+                        .arg(found_pointers.truncated ? tr(" (there are more)") : QString{}));
             }
+            // (Otherwise the list from before stays: narrowing it takes restarts)
+            if (found_pointers.status == ScanStatus::Ok && count != 0) {
+                pointers = std::move(found_pointers);
+            }
+            found_pointers = {};
             ShowPointers();
         });
 }
@@ -930,9 +947,19 @@ void CheatEditor::SaveAsCheat() {
             Warn(tr("Can't read %1").arg(file_name));
             return;
         }
-        text = file.readAll().toStdString();
+        const QByteArray bytes = file.readAll();
+        if (file.error() != QFileDevice::NoError || bytes.size() != file.size()) {
+            Warn(tr("Can't read %1").arg(file_name));
+            return;
+        }
+        text = bytes.toStdString();
     }
-    const std::string name = UniqueCheatName(text, wanted.toStdString());
+    // (Unique among the other mods' cheats and groups too, so the states can't mix)
+    std::string taken = text;
+    for (const auto& cheat : system.GetRuntimeCheats()) {
+        taken += "[" + cheat.name + "]";
+    }
+    const std::string name = UniqueCheatName(taken, wanted.toStdString());
     const std::string updated = AppendCheat(text, name, *code);
     const TextCheatParser parser{false};
     const auto after = parser.Parse(updated);
@@ -954,18 +981,23 @@ void CheatEditor::SaveAsCheat() {
         return;
     }
 
-    const auto now = system.GetGameMemoryInfo();
+    const auto now = RunningGame();
     if (!now || now->session != info.session || !system.ReloadCheats()) {
         status_label->setText(tr("Saved. It loads the next time the game starts."));
         return;
     }
     emit CheatsReloaded(QString::fromStdString(name));
     const auto cheats = system.GetRuntimeCheats();
-    const bool loaded = std::any_of(cheats.begin(), cheats.end(),
-                                    [&](const auto& cheat) { return cheat.name == name; });
-    if (!loaded) {
+    const auto saved = std::find_if(cheats.begin(), cheats.end(), [&](const auto& cheat) {
+        return cheat.type == CheatMenuEntryType::Cheat && cheat.name == name;
+    });
+    if (saved == cheats.end()) {
         Warn(tr("The cheat was saved, but \"%1\" is turned off in this game's Add-Ons.")
                  .arg(QString::fromLatin1(CheatFolder)));
+        return;
+    }
+    if (!saved->enabled) {
+        status_label->setText(tr("Saved. Turn it on in the Cheats menu."));
         return;
     }
     // The cheat holds the value from here on
@@ -977,7 +1009,7 @@ void CheatEditor::SaveAsCheat() {
 }
 
 void CheatEditor::ReloadFiles() {
-    if (!system.ReloadCheats()) {
+    if (!RunningGame() || !system.ReloadCheats()) {
         return;
     }
     emit CheatsReloaded({});

@@ -293,11 +293,54 @@ TEST_CASE("MemoryEditor: pointers survive a restart and work as cheats", "[core]
     REQUIRE(second.Get<u32>(moved + 4) == 0);
 }
 
+TEST_CASE("MemoryEditor: every pointer in an object is found", "[core]") {
+    FakeGame game{0x4000, 0x300000};
+    const u64 target = HeapBase + 0x200000;
+    const u64 object = HeapBase + 0x10000;
+    game.Set<u64>(MainBase + 0x100, object);
+    game.Set<u64>(object + 0x10, target - 0x80);
+    game.Set<u64>(object + 0x100, target - 0x100);
+    ScanProgress progress;
+    const auto found = FindPointers(game, game.Regions(), game.Main(), target, {}, progress);
+    REQUIRE(found.paths ==
+            std::vector<PointerPath>{{0x100, {0x10, 0x80}}, {0x100, {0x100, 0x100}}});
+}
+
+TEST_CASE("MemoryEditor: pointers of 32-bit games", "[core]") {
+    constexpr u64 Main32 = 0x200000;
+    constexpr u64 Heap32 = 0x40000000;
+    FakeGame game{0x4000, 0x1000};
+    game.memory.clear();
+    game.memory[Main32].resize(0x4000);
+    game.memory[Heap32].resize(0x100000);
+    const MemoryRegionExtents main{Main32, 0x4000};
+    game.Set<u32>(Main32 + 0x104, Heap32 + 0x1000);
+    game.Set<u32>(Heap32 + 0x1014, Heap32 + 0x8000);
+    game.Set<u32>(Heap32 + 0x1018, 0xFFFFFFFF); // next to a pointer: must not be read with it
+    ScanProgress progress;
+    PointerSearchOptions options;
+    options.pointer_size = 4;
+    const auto found =
+        FindPointers(game, game.Regions(), main, Heap32 + 0x800C, options, progress);
+    REQUIRE(found.paths == std::vector<PointerPath>{{0x104, {0x14, 0xC}, 4}});
+    REQUIRE(ResolvePointer(game, Main32, found.paths[0]) == Heap32 + 0x800C);
+    // (The first cheat leaves something in every register the second could trip over)
+    const std::string text = AppendCheat("[Junk]\n400F0000 12345678 9ABCDEF0\n", "p",
+                                         PointerCheat(found.paths[0], ValueType::U32, 55));
+    const auto list = TextCheatParser{true}.Parse(text);
+    CheatProcessMetadata metadata{};
+    metadata.main_nso_extents = main;
+    DmntCheatVm vm{std::make_unique<VmCallbacks>(game)};
+    vm.LoadProgram(list.cheats);
+    vm.Execute(metadata);
+    REQUIRE(game.Get<u32>(Heap32 + 0x800C) == 55);
+}
+
 TEST_CASE("MemoryEditor: fixed cheats write only their value", "[core]") {
     for (const auto type : {ValueType::U8, ValueType::S16, ValueType::F32, ValueType::U64}) {
         FakeGame game{0x4000, 0x10000};
         const auto value = *ParseValue(type, type == ValueType::S16 ? "-5" : "77");
-        std::string text = "[Old]\n04000000 00000100 00000007";
+        std::string text = "[Old]\n04000000 00000100 00000007\n40000000 00000000 00000040";
         const std::string name = UniqueCheatName(text, " Old ");
         REQUIRE(name == "Old (2)");
         text = AppendCheat(text, name, *StaticCheat(CheatRegion::Main, 0x208, type, value));

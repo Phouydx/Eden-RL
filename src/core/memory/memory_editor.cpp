@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <locale>
+#include <sstream>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -285,7 +287,16 @@ std::optional<ValueBits> ParseValue(ValueType type, std::string_view text) {
         };
         if constexpr (std::is_floating_point_v<T>) {
             T value{};
-            if (!parse(text, value) || !std::isfinite(value)) {
+#if defined(__cpp_lib_to_chars)
+            const bool parsed = parse(text, value);
+#else
+            // (libc++ reads only whole numbers before version 20)
+            std::istringstream stream{std::string{text}};
+            stream.imbue(std::locale::classic());
+            const bool parsed =
+                (stream >> std::noskipws >> value) && stream.peek() == std::char_traits<char>::eof();
+#endif
+            if (!parsed || !std::isfinite(value)) {
                 return std::nullopt;
             }
             return ToBits(value);
@@ -673,19 +684,28 @@ PointerSearchResult FindPointers(MemorySource& source,
                                  const std::vector<MemoryRegionExtents>& regions,
                                  const MemoryRegionExtents& main, u64 target,
                                  const PointerSearchOptions& options, ScanProgress& progress) {
-    struct Node {
-        u64 address{};
-        /// The node its pointer leads to, and how far past the pointer that is
-        std::size_t next{};
+    /// A node a pointer leads to, and how far past the pointer that is
+    struct Link {
+        u32 next{};
         u32 offset{};
     };
+    struct Node {
+        u64 address{};
+        /// Its links, nearest first. An object can hold several pointers that lead on: any of
+        /// them may be the one that is still there after a restart.
+        std::size_t first_link{};
+        u32 link_count{};
+    };
+    constexpr u32 MaxLinks = 32;
+    constexpr std::size_t MaxLinksPerLevel = 8'000'000;
+    constexpr std::size_t MaxPathsPerPlace = 200;
     const auto in_main = [&](u64 address) {
         return address >= main.base && address - main.base < main.size;
     };
 
     PointerSearchResult result;
     if (in_main(target)) {
-        result.paths.push_back({target - main.base, {}});
+        result.paths.push_back({target - main.base, {}, options.pointer_size});
         return result;
     }
     const u64 region_total = TotalSize(regions);
@@ -695,6 +715,10 @@ PointerSearchResult FindPointers(MemorySource& source,
     // Backwards from the target: whatever points a little before a node leads to it. Each level
     // is one pass over the memory.
     std::vector<Node> nodes{{target, 0, 0}};
+    std::vector<Link> links;
+    const auto nearest = [&](std::size_t node) {
+        return nodes[node].link_count != 0 ? links[nodes[node].first_link].offset : 0;
+    };
     std::unordered_set<u64> seen{target};
     std::size_t level_begin = 0;
     std::vector<u64> buffer(ChunkSize / sizeof(u64));
@@ -718,7 +742,7 @@ PointerSearchResult FindPointers(MemorySource& source,
             // Objects are small: the nearest pointers are the likeliest
             std::nth_element(frontier.begin(), frontier.begin() + options.max_frontier,
                              frontier.end(), [&](const auto& a, const auto& b) {
-                                 return nodes[a.second].offset < nodes[b.second].offset;
+                                 return nearest(a.second) < nearest(b.second);
                              });
             frontier.resize(options.max_frontier);
             result.truncated = true;
@@ -737,6 +761,7 @@ PointerSearchResult FindPointers(MemorySource& source,
                                : 1;
 
         level_begin = nodes.size();
+        const std::size_t level_links = links.size();
         bool read_any = false;
         for (const auto& region : regions) {
             for (u64 offset = 0; offset < region.size; offset += ChunkSize) {
@@ -754,8 +779,16 @@ PointerSearchResult FindPointers(MemorySource& source,
                     continue;
                 }
                 read_any = true;
-                for (std::size_t i = 0; i < size / sizeof(u64); ++i) {
-                    const u64 value = buffer[i];
+                const bool wide = options.pointer_size == 8;
+                for (std::size_t i = 0; i < size / options.pointer_size; ++i) {
+                    u64 value = 0;
+                    if (wide) {
+                        value = buffer[i];
+                    } else {
+                        u32 half;
+                        std::memcpy(&half, reinterpret_cast<const u8*>(buffer.data()) + i * 4, 4);
+                        value = half;
+                    }
                     if (value < lowest || value > highest) {
                         continue;
                     }
@@ -763,20 +796,32 @@ PointerSearchResult FindPointers(MemorySource& source,
                     if ((filter[(page % FilterBits) / 64] >> (page % 64) & 1) == 0) {
                         continue;
                     }
-                    const auto it = std::lower_bound(
+                    auto it = std::lower_bound(
                         frontier.begin(), frontier.end(), value,
                         [](const auto& entry, u64 wanted) { return entry.first < wanted; });
                     if (it == frontier.end() || it->first - value > options.max_offset) {
                         continue;
                     }
-                    const u64 address = base + i * sizeof(u64);
-                    if (nodes.size() - level_begin >= MaxPerLevel) {
+                    const u64 address = base + i * options.pointer_size;
+                    if (nodes.size() - level_begin >= MaxPerLevel ||
+                        links.size() - level_links >= MaxLinksPerLevel) {
                         result.truncated = true;
                         continue;
                     }
-                    if (seen.insert(address).second) {
-                        nodes.push_back({address, it->second, static_cast<u32>(it->first - value)});
+                    if (!seen.insert(address).second) {
+                        continue;
                     }
+                    Node node{address, links.size(), 0};
+                    for (; it != frontier.end() && it->first - value <= options.max_offset; ++it) {
+                        if (node.link_count == MaxLinks) {
+                            result.truncated = true;
+                            break;
+                        }
+                        links.push_back({static_cast<u32>(it->second),
+                                         static_cast<u32>(it->first - value)});
+                        ++node.link_count;
+                    }
+                    nodes.push_back(node);
                 }
             }
         }
@@ -788,11 +833,30 @@ PointerSearchResult FindPointers(MemorySource& source,
             if (!in_main(nodes[i].address)) {
                 continue;
             }
-            PointerPath path{nodes[i].address - main.base, {}};
-            for (std::size_t at = i; at != 0; at = nodes[at].next) {
-                path.offsets.push_back(nodes[at].offset);
+            // Every way from this place to the target
+            PointerPath path{nodes[i].address - main.base, {}, options.pointer_size};
+            const std::size_t limit = result.paths.size() + MaxPathsPerPlace;
+            const auto follow = [&](const auto& self, std::size_t at) -> void {
+                if (at == 0) {
+                    result.paths.push_back(path);
+                    return;
+                }
+                for (u32 link = 0; link < nodes[at].link_count; ++link) {
+                    if (result.paths.size() >= limit) {
+                        result.truncated = true;
+                        return;
+                    }
+                    const Link next = links[nodes[at].first_link + link];
+                    path.offsets.push_back(next.offset);
+                    self(self, next.next);
+                    path.offsets.pop_back();
+                }
+            };
+            follow(follow, i);
+            if (result.paths.size() >= options.max_results * 20) {
+                result.truncated = true;
+                break;
             }
-            result.paths.push_back(std::move(path));
         }
         if (result.paths.size() >= options.max_results) {
             break;
@@ -823,7 +887,7 @@ std::optional<u64> ResolvePointer(MemorySource& source, u64 main_base, const Poi
     u64 address = main_base + path.main_offset;
     for (const u32 offset : path.offsets) {
         u64 value = 0;
-        if (!source.Read(address, &value, sizeof(value)) || value == 0) {
+        if (!source.Read(address, &value, path.pointer_size) || value == 0) {
             return std::nullopt;
         }
         address = value + offset;
@@ -844,16 +908,25 @@ std::string PointerCheat(const PointerPath& path, ValueType type, ValueBits valu
         return StaticCheat(CheatRegion::Main, path.main_offset, type, value).value_or("");
     }
     // Register F follows the pointers:
-    // 580F00AA AAAAAAAA: F = [main + A], 580F1000 AAAAAAAA: F = [F + A]
-    std::string out =
-        "580F00" + Hex8(path.main_offset >> 32).substr(6) + " " + Hex8(path.main_offset) + "\n";
-    for (std::size_t i = 0; i + 1 < path.offsets.size(); ++i) {
-        out += "580F1000 " + Hex8(path.offsets[i]) + "\n";
+    // 5T0F00AA AAAAAAAA: F = [main + A], 5T0F1000 AAAAAAAA: F = [F + A], 7T0F0000 VVVVVVVV: F += V
+    const std::string width = std::to_string(path.pointer_size);
+    std::string out = "5" + width + "0F00" + Hex8(path.main_offset >> 32).substr(6) + " " +
+                      Hex8(path.main_offset) + "\n";
+    if (path.pointer_size == 8) {
+        for (std::size_t i = 0; i + 1 < path.offsets.size(); ++i) {
+            out += "580F1000 " + Hex8(path.offsets[i]) + "\n";
+        }
+        if (path.offsets.back() != 0) {
+            out += "780F0000 " + Hex8(path.offsets.back()) + "\n";
+        }
+    } else {
+        // A 4-byte load leaves the register's upper half as it was; a 4-byte addition clears it
+        for (std::size_t i = 0; i < path.offsets.size(); ++i) {
+            out += i == 0 ? "" : "540F1000 00000000\n";
+            out += "740F0000 " + Hex8(path.offsets[i]) + "\n";
+        }
     }
-    // 780F0000 VVVVVVVV: F += V, 6T0F0000 VVVVVVVV VVVVVVVV: [F] = V
-    if (path.offsets.back() != 0) {
-        out += "780F0000 " + Hex8(path.offsets.back()) + "\n";
-    }
+    // 6T0F0000 VVVVVVVV VVVVVVVV: [F] = V
     out += "6" + std::to_string(ValueSize(type)) + "0F0000 " + Hex8(value >> 32) + " " +
            Hex8(value) + "\n";
     return out;
@@ -864,9 +937,10 @@ std::optional<std::string> StaticCheat(CheatRegion region, u64 offset, ValueType
     if (offset >= u64{1} << 40) {
         return std::nullopt;
     }
-    // 0TMR00AA AAAAAAAA VVVVVVVV (VVVVVVVV): [region + R + A] = V
-    std::string out = "0" + std::to_string(ValueSize(type)) +
-                      std::to_string(static_cast<u32>(region)) + "000" +
+    // 0TMR00AA AAAAAAAA VVVVVVVV (VVVVVVVV): [region + R + A] = V, with R = register F set to
+    // zero first (400F0000), as another cheat may have left something in any register
+    std::string out = "400F0000 00000000 00000000\n0" + std::to_string(ValueSize(type)) +
+                      std::to_string(static_cast<u32>(region)) + "F00" +
                       Hex8(offset >> 32).substr(6) + " " + Hex8(offset) + " ";
     if (ValueSize(type) == 8) {
         out += Hex8(value >> 32) + " ";

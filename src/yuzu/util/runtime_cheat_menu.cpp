@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <map>
 #include <utility>
 #include <QAction>
 #include <QCoreApplication>
@@ -27,6 +28,23 @@ QString CheatPath(const std::vector<RuntimeCheatInfo>& cheats, u32 id) {
         path = CheatName(cheats[parent]) + QStringLiteral(" \u203a ") + path;
     }
     return path;
+}
+
+std::vector<QString> CheatStateKeys(const std::vector<Core::Memory::RuntimeCheatInfo>& cheats) {
+    std::map<QString, int> used;
+    std::vector<QString> keys;
+    keys.reserve(cheats.size());
+    for (const auto& cheat : cheats) {
+        QString key = CheatPath(cheats, cheat.id);
+        if (cheat.type == Core::Memory::CheatMenuEntryType::Cheat) {
+            const int number = ++used[key];
+            if (number > 1) {
+                key += QStringLiteral(" #%1").arg(number);
+            }
+        }
+        keys.push_back(std::move(key));
+    }
+    return keys;
 }
 
 RuntimeCheatMenu::RuntimeCheatMenu(QMenu& menu_, Core::System& system_,
