@@ -32,10 +32,16 @@ Common::UUID GetGUID(SDL_Joystick* joystick) {
 int SDLDriver::SDLEventWatcher(void* user_data, SDL_Event* event) {
     auto* const sdl_state = static_cast<SDLDriver*>(user_data);
 
-    if (sdl_state->fast_poll_id.load() == std::this_thread::get_id()) {
-        // SDL holds its joystick lock here. Handling the event now could deadlock against the
-        // user interface, which takes the driver's locks first.
-        sdl_state->fast_events.push_back(*event);
+    if (sdl_state->fast_polling) {
+        // SDL holds its joystick lock here. Handling the event now could deadlock against another
+        // thread, which takes the driver's locks first.
+        SDL_Event copy = *event;
+        if (copy.type == SDL_JOYDEVICEADDED) {
+            // A device index is only valid until the next connection change, so keep the id.
+            copy.jdevice.which = SDL_JoystickGetDeviceInstanceID(copy.jdevice.which);
+        }
+        std::scoped_lock lock{sdl_state->events_mutex};
+        sdl_state->fast_events.push_back(copy);
         return 0;
     }
 
@@ -357,13 +363,29 @@ std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickBySDLID(SDL_JoystickID sdl
     return *vec_it;
 }
 
-void SDLDriver::InitJoystick(int joystick_index) {
+void SDLDriver::InitJoystick(int joystick_index, SDL_JoystickID instance_id) {
+    SDL_LockJoysticks();
+    if (instance_id != -1) {
+        const int count = SDL_NumJoysticks();
+        joystick_index = 0;
+        while (joystick_index < count &&
+               SDL_JoystickGetDeviceInstanceID(joystick_index) != instance_id) {
+            joystick_index++;
+        }
+        if (joystick_index >= count) {
+            // Unplugged again in the meantime.
+            SDL_UnlockJoysticks();
+            return;
+        }
+    }
+
     SDL_Joystick* sdl_joystick = SDL_JoystickOpen(joystick_index);
     SDL_GameController* sdl_gamecontroller = nullptr;
 
     if (SDL_IsGameController(joystick_index)) {
         sdl_gamecontroller = SDL_GameControllerOpen(joystick_index);
     }
+    SDL_UnlockJoysticks();
 
     if (!sdl_joystick) {
         LOG_ERROR(Input, "Failed to open joystick {}", joystick_index);
@@ -443,11 +465,15 @@ void SDLDriver::PumpEvents() {
     // Controllers found by the fast polling thread are still opened and closed on this one.
     std::vector<SDL_Event> events;
     {
-        std::scoped_lock lock{device_events_mutex};
+        std::scoped_lock lock{events_mutex};
         events.swap(device_events);
     }
     for (const auto& event : events) {
-        HandleGameControllerEvent(event);
+        if (event.type == SDL_JOYDEVICEADDED) {
+            InitJoystick(0, event.jdevice.which);
+        } else {
+            HandleGameControllerEvent(event);
+        }
     }
 }
 
@@ -458,6 +484,7 @@ void SDLDriver::SetFastPolling(bool enable) {
     if (!enable) {
         fast_poll_thread = {};
         fast_polling = false;
+        HandleFastEvents();
         return;
     }
     if (Settings::values.enable_raw_input) {
@@ -465,6 +492,10 @@ void SDLDriver::SetFastPolling(bool enable) {
         LOG_INFO(Input, "Low latency controller thread is not used with raw input");
         return;
     }
+#ifdef __APPLE__
+    // SDL finds controllers through the run loop of the thread that set it up.
+    return;
+#endif
     fast_polling = true;
     fast_poll_thread = std::jthread([this](std::stop_token token) { FastPollThread(token); });
 }
@@ -472,28 +503,33 @@ void SDLDriver::SetFastPolling(bool enable) {
 void SDLDriver::FastPollThread(std::stop_token token) {
     Common::SetCurrentThreadName("SDL_FastPoll");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
-    fast_poll_id = std::this_thread::get_id();
     LOG_INFO(Input, "Low latency controller thread started");
 
     while (!token.stop_requested()) {
         SDL_JoystickUpdate();
-        for (const auto& event : fast_events) {
-            if (event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
-                std::scoped_lock lock{device_events_mutex};
-                device_events.push_back(event);
-            } else {
-                HandleGameControllerEvent(event);
-            }
-        }
-        fast_events.clear();
+        HandleFastEvents();
 #ifdef _WIN32
         Common::Windows::SleepForOneTick();
 #else
         std::this_thread::sleep_for(std::chrono::microseconds{500});
 #endif
     }
+}
 
-    fast_poll_id = std::thread::id{};
+void SDLDriver::HandleFastEvents() {
+    std::vector<SDL_Event> events;
+    {
+        std::scoped_lock lock{events_mutex};
+        events.swap(fast_events);
+    }
+    for (const auto& event : events) {
+        if (event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
+            std::scoped_lock lock{events_mutex};
+            device_events.push_back(event);
+        } else {
+            HandleGameControllerEvent(event);
+        }
+    }
 }
 
 void SDLDriver::HandleGameControllerEvent(const SDL_Event& event) {

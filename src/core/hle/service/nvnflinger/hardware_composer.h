@@ -28,7 +28,8 @@ public:
                       Nvidia::Devices::nvdisp_disp0& nvdisp);
 
     /// Low latency mode: shows newly queued game frames between two vsync ticks. The buffer is
-    /// still handed back to the game on the next tick, so the game keeps its normal speed.
+    /// still handed back to the game on the next tick, so the game keeps its normal speed. A game
+    /// that turned its vsync off gets one extra buffer back per tick, the same limit as before.
     void ComposeEarlyLocked(Display& display, Nvidia::Devices::nvdisp_disp0& nvdisp);
     void RemoveLayerLocked(Display& display, ConsumerId consumer_id);
 
@@ -42,6 +43,7 @@ private:
         android::BufferItem item{};
         ReleaseFrameNumber release_frame_number{};
         u64 last_acquire_frame{0};
+        u64 last_early_release_frame{~u64{0}};
         bool is_acquired{false};
     };
 

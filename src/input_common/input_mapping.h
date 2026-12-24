@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "common/param_package.h"
 #include "common/threadsafe_queue.h"
 
@@ -78,6 +80,7 @@ private:
      */
     bool IsDriverValid(const MappingData& data) const;
 
+    std::mutex mutex; ///< Drivers register input from their own threads.
     Common::SPSCQueue<Common::ParamPackage> input_queue;
     Polling::InputType input_type{Polling::InputType::None};
     bool is_enabled{};

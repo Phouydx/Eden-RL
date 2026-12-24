@@ -78,7 +78,7 @@ public:
     bool IsVibrationEnabled(const PadIdentifier& identifier) override;
 
 private:
-    void InitJoystick(int joystick_index);
+    void InitJoystick(int joystick_index, SDL_JoystickID instance_id = -1);
     void CloseJoystick(SDL_Joystick* sdl_joystick);
 
     /// Needs to be called before SDL_QuitSubSystem.
@@ -88,6 +88,10 @@ private:
     static int SDLEventWatcher(void* user_data, SDL_Event* event);
 
     void FastPollThread(std::stop_token token);
+
+    /// Handles the events collected while fast polling, except connections, which are kept for
+    /// PumpEvents.
+    void HandleFastEvents();
 
     /// Takes all vibrations from the queue and sends the command to the controller
     void SendVibrations();
@@ -139,9 +143,8 @@ private:
     std::thread vibration_thread;
 
     std::atomic<bool> fast_polling = false;
-    std::atomic<std::thread::id> fast_poll_id{};
-    std::vector<SDL_Event> fast_events;   ///< Only touched by the fast polling thread.
-    std::mutex device_events_mutex;
+    std::mutex events_mutex;
+    std::vector<SDL_Event> fast_events;   ///< Everything SDL reported, in order.
     std::vector<SDL_Event> device_events; ///< Connections, handled in PumpEvents.
     std::jthread fast_poll_thread;
 };

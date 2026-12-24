@@ -105,7 +105,7 @@ void Conductor::VsyncThread(std::stop_token token) {
             return;
         }
 
-        if (m_vsync_pending.exchange(false)) {
+        if (!m_low_latency || m_vsync_pending.exchange(false)) {
             this->ProcessVsync();
         }
         if (m_low_latency) {

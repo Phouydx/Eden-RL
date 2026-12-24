@@ -94,7 +94,7 @@ intervals are not measurements of input latency or displayed frames.
   thread, so a busy window no longer delays input. The rate a controller reports at, over Bluetooth
   or cable, is still set by the controller and Windows.
 - A game or mod that turns its own VSync off keeps its normal clock instead of running at double
-  speed, and may render as fast as the PC allows.
+  speed. It can still show up to two frames per tick (120 FPS), as with the mode off.
 - *View > RL-Monitor* shows how long Eden holds a finished frame before giving it to the graphics
   driver, and how often the controller reports. It does not see delay inside the game, the driver
   or the display.

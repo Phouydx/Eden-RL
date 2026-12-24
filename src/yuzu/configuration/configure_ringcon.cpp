@@ -330,7 +330,10 @@ void ConfigureRingController::ControllerUpdate(Core::HID::ControllerTriggerType 
 
     const auto value = emulated_controller->GetRingSensorValues();
     const auto tex_value = QString::fromStdString(fmt::format("{:.3f}", value.raw_value));
-    ui->ring_controller_sensor_value->setText(tex_value);
+    // This can run on a controller thread.
+    QMetaObject::invokeMethod(
+        this, [this, tex_value] { ui->ring_controller_sensor_value->setText(tex_value); },
+        Qt::QueuedConnection);
 }
 
 void ConfigureRingController::HandleClick(

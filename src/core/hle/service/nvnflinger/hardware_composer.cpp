@@ -247,8 +247,12 @@ void HardwareComposer::ComposeEarlyLocked(Display& display,
             continue;
         }
         composition_stack.emplace_back(MakeHwcLayer(*layer, it->second.item, is_new));
-        if (is_new && it->second.item.swap_interval == 0) {
-            // The game does not want to wait for vsync, so return its buffer right away.
+        if (is_new && it->second.item.swap_interval == 0 &&
+            it->second.last_early_release_frame != m_frame_number) {
+            // The game does not want to wait for vsync, so return its buffer right away. Once per
+            // tick only: with the tick's own release that allows two frames, the same limit as the
+            // doubled vsync clock used when low latency is off.
+            it->second.last_early_release_frame = m_frame_number;
             release_now.push_back(layer.get());
         }
     }

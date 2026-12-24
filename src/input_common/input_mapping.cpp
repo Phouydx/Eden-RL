@@ -10,6 +10,7 @@ namespace InputCommon {
 MappingFactory::MappingFactory() = default;
 
 void MappingFactory::BeginMapping(Polling::InputType type) {
+    std::scoped_lock lock{mutex};
     is_enabled = true;
     input_type = type;
     input_queue.Clear();
@@ -18,12 +19,14 @@ void MappingFactory::BeginMapping(Polling::InputType type) {
 }
 
 Common::ParamPackage MappingFactory::GetNextInput() {
+    std::scoped_lock lock{mutex};
     Common::ParamPackage input;
     input_queue.Pop(input);
     return input;
 }
 
 void MappingFactory::RegisterInput(const MappingData& data) {
+    std::scoped_lock lock{mutex};
     if (!is_enabled) {
         return;
     }
@@ -47,6 +50,7 @@ void MappingFactory::RegisterInput(const MappingData& data) {
 }
 
 void MappingFactory::StopMapping() {
+    std::scoped_lock lock{mutex};
     is_enabled = false;
     input_type = Polling::InputType::None;
     input_queue.Clear();
