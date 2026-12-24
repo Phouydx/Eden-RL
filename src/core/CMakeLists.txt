@@ -1162,6 +1162,8 @@ add_library(core STATIC
     memory/dmnt_cheat_vm.h
     mod_translator/address_map.cpp
     mod_translator/address_map.h
+    mod_translator/arm64.cpp
+    mod_translator/arm64.h
     mod_translator/code_patch.cpp
     mod_translator/code_patch.h
     mod_translator/compatibility.cpp
@@ -1170,6 +1172,12 @@ add_library(core STATIC
     mod_translator/merge_builder.h
     mod_translator/nso.cpp
     mod_translator/nso.h
+    mod_translator/plugin_flow.cpp
+    mod_translator/plugin_flow.h
+    mod_translator/plugin_module.cpp
+    mod_translator/plugin_module.h
+    mod_translator/plugin_startup.cpp
+    mod_translator/plugin_startup.h
     mod_translator/tkmm_library.cpp
     mod_translator/tkmm_library.h
     mod_translator/translator.cpp
