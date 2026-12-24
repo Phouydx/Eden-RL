@@ -46,6 +46,7 @@
 #endif
 
 #include "common/polyfill_thread.h"
+#include "common/redline.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
 #include "common/settings_input.h"
@@ -174,7 +175,10 @@ public:
         // disable vsync for any shared contexts
         auto format = share_context->format();
         const int swap_interval =
-            Settings::values.vsync_mode.GetValue() == Settings::VSyncMode::Immediate ? 0 : 1;
+            Settings::values.vsync_mode.GetValue() == Settings::VSyncMode::Immediate ||
+                    Settings::LowLatencyActive()
+                ? 0
+                : 1;
 
         format.setSwapInterval(main_surface ? swap_interval : 0);
 

@@ -9,6 +9,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/redline.h"
 #include "common/rl_latency.h"
 #include "common/settings.h"
 #include "core/hle/kernel/k_event.h"
@@ -204,9 +205,15 @@ Status BufferQueueProducer::WaitForFreeSlotThenRelock(bool async, s32* found, St
             LOG_ERROR(Service_Nvnflinger, "queue size is {}, waiting", core->queue.size());
         }
 
+        // Low latency mode: do not let the game start another frame while a finished one is still
+        // waiting to be shown. Every frame it runs ahead is a whole vsync period of input lag.
+        const bool running_ahead = !async && !core->dequeue_buffer_cannot_block &&
+                                   !core->queue.empty() && Settings::LowLatencyActive();
+
         // If no buffer is found, or if the queue has too many buffers outstanding, wait for a
         // buffer to be acquired or released, or for the max buffer count to change.
-        try_again = (*found == BufferQueueCore::INVALID_BUFFER_SLOT) || too_many_buffers;
+        try_again = (*found == BufferQueueCore::INVALID_BUFFER_SLOT) || too_many_buffers ||
+                    running_ahead;
         if (try_again) {
             // Return an error if we're in non-blocking mode (producer and consumer are controlled
             // by the application).

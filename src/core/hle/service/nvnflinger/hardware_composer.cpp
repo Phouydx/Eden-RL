@@ -64,7 +64,7 @@ HwcLayer MakeHwcLayer(const Layer& layer, const android::BufferItem& item, bool 
         .transform = static_cast<android::BufferTransformFlags>(item.transform),
         .crop_rect = item.crop,
         .acquire_fence = item.fence,
-        .queued_at_ns = is_new ? item.queued_at_ns : 0,
+        .queued_at_ns = is_new && !layer.is_overlay ? item.queued_at_ns : 0,
     };
 }
 
@@ -224,7 +224,7 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
     return 1;
 }
 
-void HardwareComposer::ComposeEarlyLocked(Display& display,
+bool HardwareComposer::ComposeEarlyLocked(Display& display,
                                           Nvidia::Devices::nvdisp_disp0& nvdisp) {
     boost::container::small_vector<HwcLayer, 2> composition_stack;
     boost::container::small_vector<Layer*, 2> release_now;
@@ -258,7 +258,7 @@ void HardwareComposer::ComposeEarlyLocked(Display& display,
     }
 
     if (!has_new_frame) {
-        return;
+        return false;
     }
 
     std::stable_sort(composition_stack.begin(), composition_stack.end(),
@@ -270,6 +270,7 @@ void HardwareComposer::ComposeEarlyLocked(Display& display,
         layer->buffer_item_consumer->ReleaseBuffer(framebuffer.item, android::Fence::NoFence());
         framebuffer.is_acquired = false;
     }
+    return !release_now.empty();
 }
 
 void HardwareComposer::RemoveLayerLocked(Display& display, ConsumerId consumer_id) {

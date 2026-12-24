@@ -232,10 +232,10 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "shader pipeline path.</qt>"));
     INSERT(Settings, rl_low_latency, tr("Ultra low latency"),
            tr("<qt><b>Ultra low latency</b><br>For fighting and rhythm games. Shows each frame as "
-              "soon as the game finishes it, keeps the display queue as short as possible, and "
-              "reads controllers on their own thread. Game speed does not change.<br>The "
-              "tradeoff is less even frame pacing, and possible tearing on graphics drivers "
-              "without Mailbox VSync. It overrides the FIFO VSync modes and frame pacing.<br>"
+              "soon as the screen queue allows, stops the game from working more than one frame "
+              "ahead, and reads controllers on their own thread. Game speed does not change.<br>"
+              "The tradeoff is less even frame pacing, and possible tearing on OpenGL and on "
+              "graphics drivers without Mailbox VSync. Needs Multicore CPU Emulation. It overrides the FIFO VSync modes and frame pacing.<br>"
               "Best set per game. Changes apply on the next game start.</qt>"));
     INSERT(Settings, skip_cpu_inner_invalidation, tr("Skip CPU Inner Invalidation"),
            tr("Skips certain cache invalidations during memory updates, reducing CPU usage and "

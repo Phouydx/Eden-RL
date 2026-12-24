@@ -78,3 +78,14 @@ TEST_CASE("RL latency meter follows one controller at a time", "[common]") {
     }
     REQUIRE(meter.Summarize().report_ms == Approx(4.0));
 }
+
+TEST_CASE("RL latency meter skips frames that waited through a pause", "[common]") {
+    Meter meter;
+    meter.Enable(true);
+    meter.Resume(Start + 10s);
+    meter.RecordPresent(Ns(Start), Start + 10s + 1ms);
+    REQUIRE(meter.Summarize().frames == 0);
+    meter.RecordPresent(Ns(Start + 10s), Start + 10s + 3ms);
+    REQUIRE(meter.Summarize().frames == 1);
+    REQUIRE(meter.Summarize().hold_mean_ms == Approx(3.0));
+}

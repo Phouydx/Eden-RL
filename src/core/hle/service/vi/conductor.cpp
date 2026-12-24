@@ -88,7 +88,10 @@ void Conductor::ProcessVsync() {
 
 void Conductor::ProcessEarlyFrames() {
     for (const auto& [display_id, manager] : m_vsync_managers) {
-        m_container.ComposeOnDisplayEarly(display_id);
+        // Wake-ups merge while a frame is being composed, so check again after a frame whose buffer
+        // went straight back to the game.
+        while (m_container.ComposeOnDisplayEarly(display_id)) {
+        }
     }
 }
 

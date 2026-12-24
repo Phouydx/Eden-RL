@@ -39,7 +39,8 @@ inline RLResponse ActiveResponse() {
 }
 
 inline bool LowLatencyActive() {
-    return values.rl_low_latency.GetValue();
+    // Frames are only composed early on the multicore vsync thread, so the mode is all or nothing.
+    return values.rl_low_latency.GetValue() && values.use_multi_core.GetValue();
 }
 
 } // namespace Settings

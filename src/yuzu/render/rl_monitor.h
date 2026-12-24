@@ -98,7 +98,7 @@ public:
         layout->addWidget(chart, 1);
         layout->addWidget(stats);
         latency->setToolTip(
-            tr("Eden hold: from the game finishing a frame to Eden handing it to the graphics "
+            tr("Frame hold: from the game finishing a frame to it being handed to the graphics "
                "driver.\nController: how often it reports. Move a stick to measure it.\nLag "
                "inside the game, the driver and the display is not included."));
         layout->addWidget(latency);
@@ -193,7 +193,7 @@ private:
                                     .arg(Number(lag.report_ms))
                               : tr("move a stick");
         latency->setText(tr("Ultra low latency: %1\n"
-                            "Eden hold: %2 ms   |   Slowest 1%: %3 ms\nController: %4")
+                            "Frame hold: %2 ms   |   Slowest 1%: %3 ms\nController: %4")
                              .arg(Settings::LowLatencyActive() ? tr("On") : tr("Off"),
                                   Number(lag.hold_mean_ms), Number(lag.hold_worst_ms), rate));
     }

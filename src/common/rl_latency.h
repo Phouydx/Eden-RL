@@ -60,9 +60,16 @@ public:
     void Enable(bool active) {
         std::scoped_lock lock{mutex};
         enabled.store(active);
+        ignore_before_ns = 0;
         holds.Clear();
         gaps.Clear();
         has_source = false;
+    }
+
+    /// Call when a paused game continues: frames queued before now waited for the user, not for Eden.
+    void Resume(Clock::time_point now = Clock::now()) {
+        std::scoped_lock lock{mutex};
+        ignore_before_ns = std::chrono::nanoseconds(now.time_since_epoch()).count();
     }
 
     /// queued_ns is the Stamp() taken when the game queued the frame; zero means unknown.
@@ -75,6 +82,9 @@ public:
             return;
         }
         std::scoped_lock lock{mutex};
+        if (queued_ns < ignore_before_ns) {
+            return;
+        }
         holds.Push(ms);
     }
 
@@ -137,6 +147,7 @@ private:
 
     mutable std::mutex mutex;
     std::atomic_bool enabled{};
+    std::int64_t ignore_before_ns{};
     Ring<600> holds;
     Ring<256> gaps;
     bool has_source{};

@@ -46,7 +46,7 @@ public:
     bool ComposeDisplay(s32* out_swap_interval, f32* out_compose_speed_scale, u64 display_id);
 
     /// Shows a frame that is already waiting instead of leaving it for the next vsync tick.
-    void ComposeDisplayEarly(u64 display_id);
+    bool ComposeDisplayEarly(u64 display_id);
 
     /// Called on the game's thread each time it queues a frame. Pass nothing to unset.
     void SetFrameAvailableCallback(std::function<void()> callback);

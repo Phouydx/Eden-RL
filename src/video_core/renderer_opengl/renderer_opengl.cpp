@@ -13,6 +13,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/rl_latency.h"
 #include "common/settings.h"
 #include "core/core_timing.h"
 #include "core/frontend/emu_window.h"
@@ -151,6 +152,9 @@ void RendererOpenGL::Composite(std::span<const Tegra::FramebufferConfig> framebu
     rasterizer.TickFrame();
 
     context->SwapBuffers();
+    for (const auto& framebuffer : framebuffers) {
+        RL::Latency::meter.RecordPresent(framebuffer.queued_at_ns); // Ignores repeated frames.
+    }
     render_window.OnFrameDisplayed();
 }
 

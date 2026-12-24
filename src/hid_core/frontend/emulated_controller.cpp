@@ -769,6 +769,7 @@ void EmulatedController::SetButton(const Common::Input::CallbackStatus& callback
 
     bool value_changed = false;
     const auto new_status = TransformToButton(callback);
+    std::unique_lock lock{button_mutex};
     auto& current_status = controller.button_values[index];
 
     // Only read button values that have the same uuid or are pressed once
@@ -812,6 +813,7 @@ void EmulatedController::SetButton(const Common::Input::CallbackStatus& callback
         controller.debug_pad_button_state.raw = 0;
         controller.home_button_state.raw = 0;
         controller.capture_button_state.raw = 0;
+        lock.unlock();
         TriggerOnChange(ControllerTriggerType::Button, false);
         return;
     }
@@ -914,6 +916,7 @@ void EmulatedController::SetButton(const Common::Input::CallbackStatus& callback
         controller.capture_button_state.capture.Assign(current_status.value);
         break;
     }
+    lock.unlock();
 
     if (!is_connected) {
         if (npad_type == NpadStyleIndex::Handheld) {
@@ -944,6 +947,8 @@ void EmulatedController::SetStick(const Common::Input::CallbackStatus& callback,
         TriggerOnChange(ControllerTriggerType::Stick, !is_configuring);
     };
     const auto stick_value = TransformToStick(callback);
+    // Released before the guard above runs its callbacks.
+    std::scoped_lock lock{button_mutex};
 
     // Only read stick values that have the same uuid or are over the threshold to avoid flapping
     if (controller.stick_values[index].uuid != uuid) {
@@ -1000,6 +1005,8 @@ void EmulatedController::SetTrigger(const Common::Input::CallbackStatus& callbac
         TriggerOnChange(ControllerTriggerType::Trigger, !is_configuring);
     };
     const auto trigger_value = TransformToTrigger(callback);
+    // Released before the guard above runs its callbacks.
+    std::scoped_lock lock{button_mutex};
 
     // Only read trigger values that have the same uuid or are pressed once
     if (controller.trigger_values[index].uuid != uuid) {

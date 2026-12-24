@@ -50,12 +50,13 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
     return true;
 }
 
-void SurfaceFlinger::ComposeDisplayEarly(u64 display_id) {
+bool SurfaceFlinger::ComposeDisplayEarly(u64 display_id) {
     auto* const display = this->FindDisplay(display_id);
-    if (display && display->stack.HasLayers()) {
-        m_composer.ComposeEarlyLocked(*display,
-                                      *nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd));
+    if (!display || !display->stack.HasLayers()) {
+        return false;
     }
+    return m_composer.ComposeEarlyLocked(*display,
+                                         *nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd));
 }
 
 void SurfaceFlinger::SetFrameAvailableCallback(std::function<void()> callback) {

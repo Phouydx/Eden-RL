@@ -636,6 +636,8 @@ private:
     ControllerMotionDevices virtual_motion_devices;
 
     mutable std::mutex callback_mutex;
+    /// Guards the button states, which devices on different threads change bit by bit.
+    std::mutex button_mutex;
     ankerl::unordered_dense::map<int, ControllerUpdateCallback> callback_list;
     int last_callback_key = 0;
 

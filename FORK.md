@@ -88,14 +88,16 @@ intervals are not measurements of input latency or displayed frames.
 - A finished frame is shown as soon as the game hands it over, instead of on the next tick of a
   free-running 60 Hz clock. The game still gets its buffer back on that tick, so its speed does not
   change.
-- VSync uses Mailbox where the driver has it, else Immediate, which can tear. Frame pacing is
-  skipped. Frames can look less even than with the mode off.
+- A game that renders ahead has to wait while one of its finished frames is still queued. That
+  removes up to one more frame of lag, but a slow frame is easier to notice.
+- VSync uses Mailbox where the driver has it, else Immediate, which can tear. OpenGL turns VSync
+  off. Frame pacing is skipped. Frames can look less even than with the mode off.
 - Controllers read through SDL are polled about every millisecond on their own high-priority
   thread, so a busy window no longer delays input. The rate a controller reports at, over Bluetooth
   or cable, is still set by the controller and Windows.
 - A game or mod that turns its own VSync off keeps its normal clock instead of running at double
   speed. It can still show up to two frames per tick (120 FPS), as with the mode off.
-- *View > RL-Monitor* shows how long Eden holds a finished frame before giving it to the graphics
+- *View > RL-Monitor* shows how long a finished frame is held before it goes to the graphics
   driver, and how often the controller reports. It does not see delay inside the game, the driver
   or the display.
 

@@ -268,9 +268,9 @@ bool Container::ComposeOnDisplay(s32* out_swap_interval, f32* out_compose_speed_
                                              display_id);
 }
 
-void Container::ComposeOnDisplayEarly(u64 display_id) {
+bool Container::ComposeOnDisplayEarly(u64 display_id) {
     std::scoped_lock lk{m_lock};
-    m_surface_flinger->ComposeDisplayEarly(display_id);
+    return m_surface_flinger->ComposeDisplayEarly(display_id);
 }
 
 void Container::SetFrameAvailableCallback(std::function<void()> callback) {

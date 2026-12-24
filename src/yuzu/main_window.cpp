@@ -4,6 +4,7 @@
 // Qt on macOS doesn't define VMA shit
 #include <boost/algorithm/string/split.hpp>
 #include "common/redline.h"
+#include "common/rl_latency.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "frontend_common/settings_generator.h"
@@ -3170,6 +3171,7 @@ void MainWindow::OnStartGame() {
     if (rl_monitor) {
         rl_monitor->Start();
         RL::BreakInterval();
+        RL::Latency::meter.Resume();
     }
 
     emu_thread->SetRunning(true);
@@ -3880,7 +3882,10 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
     // Do not cause the global config to write local settings into the config file
     const bool is_powered_on = QtCommon::system->IsPoweredOn();
     Settings::RestoreGlobalState(is_powered_on);
+    // Devices are replaced here, so do not deliver controller events meanwhile.
+    input_subsystem->SetFastPolling(false);
     QtCommon::system->HIDCore().ReloadInputDevices();
+    input_subsystem->SetFastPolling(emulation_running && Settings::LowLatencyActive());
 
     UISettings::values.configuration_applied = false;
 
