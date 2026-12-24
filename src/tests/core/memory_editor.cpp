@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden-RL contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -270,6 +271,134 @@ TEST_CASE("MemoryEditor: floats, unmapped pages and a stopped game", "[core]") {
         REQUIRE(search.Next(game, {ScanCompare::Changed}, progress) == ScanStatus::GameGone);
         REQUIRE(search.Count() == 1);
     }
+}
+
+TEST_CASE("MemoryEditor: the last search can be undone", "[core]") {
+    FakeGame game{0x4000, 0x200000};
+    for (u64 i = 0; i < 0x200000; i += 4) {
+        game.Set<s32>(HeapBase + i, static_cast<s32>(i / 4 % 1000));
+    }
+    ScanProgress progress;
+    // (A list limit of 1000 keeps the first steps in the file, the later ones in a list)
+    MemorySearch search{TempDir(), 1000};
+    REQUIRE(!search.CanUndo());
+    REQUIRE(search.First(game, game.Regions(), ValueType::S32, {ScanCompare::Unknown}, progress) ==
+            ScanStatus::Ok);
+    REQUIRE(!search.CanUndo());
+    const auto all = search.Count();
+    const auto next = [&](ScanCompare compare, s32 value) {
+        return search.Next(game, {compare, static_cast<u32>(value)}, progress);
+    };
+    // File to list, and back
+    REQUIRE(next(ScanCompare::Equal, 7) == ScanStatus::Ok);
+    const auto sevens = search.Results(10000);
+    REQUIRE(sevens.size() == search.Count());
+    REQUIRE(search.CanUndo());
+    search.Undo();
+    REQUIRE(!search.CanUndo());
+    REQUIRE(search.Count() == all);
+    // The values from before are back too: nothing changed since
+    REQUIRE(next(ScanCompare::Changed, 0) == ScanStatus::Ok);
+    REQUIRE(search.Count() == 0);
+    search.Undo();
+    REQUIRE(next(ScanCompare::Equal, 7) == ScanStatus::Ok);
+    REQUIRE(search.Results(10000) == sevens);
+    // List to list
+    game.Set<s32>(sevens[3], 8);
+    REQUIRE(next(ScanCompare::Decreased, 0) == ScanStatus::Ok);
+    REQUIRE(search.Count() == 0);
+    search.Undo();
+    REQUIRE(next(ScanCompare::Increased, 0) == ScanStatus::Ok);
+    REQUIRE(search.Results(10) == std::vector<u64>{sevens[3]});
+    // A cancelled search changes nothing
+    progress.cancel = true;
+    REQUIRE(next(ScanCompare::Changed, 0) == ScanStatus::Cancelled);
+    REQUIRE(search.Count() == 1);
+}
+
+TEST_CASE("MemoryEditor: any number finds the type", "[core]") {
+    FakeGame game{0x4000, 0x10000};
+    const u64 as_int = HeapBase + 0x100;
+    const u64 as_float = HeapBase + 0x204;
+    const u64 as_short = HeapBase + 0x302;
+    const u64 as_double = HeapBase + 0x408;
+    const auto set = [&](int value) {
+        game.Set<s32>(as_int, value);
+        game.Set<f32>(as_float, static_cast<f32>(value));
+        game.Set<s16>(as_short, static_cast<s16>(value));
+        game.Set<f64>(as_double, value);
+    };
+    const auto places = [](const ValueSearch& search) {
+        std::map<u64, ValueType> out;
+        for (const auto& place : search.Results(100)) {
+            REQUIRE(out.emplace(place.address, place.type).second);
+        }
+        REQUIRE(out.size() == search.Count());
+        return out;
+    };
+    const std::map<u64, ValueType> everything{{as_int, ValueType::S32},
+                                              {as_float, ValueType::F32},
+                                              {as_short, ValueType::S16},
+                                              {as_double, ValueType::F64}};
+    ScanProgress progress;
+    ValueSearch search{TempDir(), 1000};
+    set(1234);
+    REQUIRE(search.First(game, game.Regions(), ValueSearch::AnyNumber, ScanCompare::Equal, "1234",
+                         progress) == ScanStatus::Ok);
+    // (The 32-bit number is not listed a second time as a 16-bit one)
+    REQUIRE(places(search) == everything);
+    set(1200);
+    REQUIRE(search.Next(game, ScanCompare::DecreasedBy, "34", progress) == ScanStatus::Ok);
+    REQUIRE(places(search) == everything);
+
+    // Only a float can hold a fraction. Undo brings the other types back.
+    game.Set<f32>(as_float, 1200.5f);
+    REQUIRE(search.Next(game, ScanCompare::Equal, "1200.5", progress) == ScanStatus::Ok);
+    REQUIRE(places(search) == std::map<u64, ValueType>{{as_float, ValueType::F32}});
+    REQUIRE(search.CanUndo());
+    search.Undo();
+    REQUIRE(places(search) == everything);
+
+    // The game freeing the only place of some types leaves the others
+    game.Set<f32>(as_float, 1200.0f);
+    FakeGame moved{0x4000, 0x10000};
+    moved.memory[HeapBase + 0x100000].resize(0x1000);
+    moved.Set<s32>(HeapBase + 0x100000, 55);
+    moved.Set<f32>(HeapBase + 0x200, 55.0f);
+    ValueSearch other{TempDir(), 1000};
+    REQUIRE(other.First(moved, moved.Regions(), ValueSearch::AnyNumber, ScanCompare::Equal, "55",
+                        progress) == ScanStatus::Ok);
+    REQUIRE(other.Count() == 2);
+    moved.unmapped.insert(HeapBase + 0x100000);
+    REQUIRE(other.Next(moved, ScanCompare::Unchanged, "", progress) == ScanStatus::Ok);
+    REQUIRE(places(other) == std::map<u64, ValueType>{{HeapBase + 0x200, ValueType::F32}});
+
+    // A stopped game or a cancelled search leaves everything
+    game.alive = false;
+    REQUIRE(search.Next(game, ScanCompare::Unchanged, "", progress) == ScanStatus::GameGone);
+    game.alive = true;
+    REQUIRE(places(search) == everything);
+    progress.cancel = true;
+    REQUIRE(search.Next(game, ScanCompare::Changed, "", progress) == ScanStatus::Cancelled);
+    REQUIRE(places(search) == everything);
+    progress.cancel = false;
+
+    // Zero is everywhere: the less likely types give up rather than fill the disk
+    REQUIRE(search.First(game, game.Regions(), ValueSearch::AnyNumber, ScanCompare::Equal, "0",
+                         progress) == ScanStatus::Ok);
+    REQUIRE(search.Types() == std::vector{ValueType::S32, ValueType::F32});
+    REQUIRE(search.First(game, game.Regions(), ValueSearch::AnyNumber, ScanCompare::Unknown, "",
+                         progress) == ScanStatus::Ok);
+    set(1300);
+    REQUIRE(search.Next(game, ScanCompare::Increased, "", progress) == ScanStatus::Ok);
+    // (Each rose in both types, but is listed once, as the likely one)
+    REQUIRE(places(search).at(as_int) == ValueType::S32);
+    REQUIRE(places(search).at(as_float) == ValueType::F32);
+
+    REQUIRE(!ValueSearch::Fits(ValueSearch::AnyNumber, ScanCompare::Equal, "12x"));
+    REQUIRE(ValueSearch::Fits(ValueSearch::AnyNumber, ScanCompare::Equal, "1.5"));
+    const std::array whole{ValueType::S32};
+    REQUIRE(!ValueSearch::Fits(whole, ScanCompare::Equal, "1.5"));
 }
 
 TEST_CASE("MemoryEditor: pointers survive a restart and work as cheats", "[core]") {

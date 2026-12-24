@@ -372,10 +372,30 @@ MemorySearch::~MemorySearch() = default;
 
 void MemorySearch::Reset() {
     active = false;
-    count = 0;
-    list = {};
-    chunks = {};
-    snapshot.reset();
+    now = {};
+    undo.reset();
+}
+
+void MemorySearch::Replace(Places places) {
+    undo = std::move(now);
+    now = std::move(places);
+}
+
+void MemorySearch::DropAll() {
+    Replace({});
+}
+
+void MemorySearch::Undo() {
+    if (undo) {
+        now = std::move(*undo);
+        undo.reset();
+    }
+}
+
+void MemorySearch::FreeUndoFile() {
+    if (undo && undo->snapshot) {
+        undo.reset();
+    }
 }
 
 u64 MemorySearch::DiskRoom() const {
@@ -410,14 +430,15 @@ MemorySearch::File MemorySearch::OpenTemp() const {
 
 ScanStatus MemorySearch::First(MemorySource& source,
                                const std::vector<MemoryRegionExtents>& regions, ValueType type_,
-                               const ScanQuery& query, ScanProgress& progress) {
+                               const ScanQuery& query, ScanProgress& progress,
+                               bool allow_file) {
     Reset();
     type = type_;
     const ScanStatus status = Dispatch(type, [&](auto zero) {
         using T = decltype(zero);
         if (query.compare != ScanCompare::Unknown) {
             const auto listed = FirstImpl<T>(source, regions, query, progress, false);
-            if (listed != ScanStatus::DiskFull) {
+            if (listed != ScanStatus::DiskFull || !allow_file) {
                 return listed;
             }
         }
@@ -436,21 +457,19 @@ template <typename T>
 ScanStatus MemorySearch::FirstImpl(MemorySource& source,
                                    const std::vector<MemoryRegionExtents>& regions,
                                    const ScanQuery& query, ScanProgress& progress, bool to_file) {
-    list.clear();
-    chunks.clear();
-    count = 0;
+    now = {};
     progress.done = 0;
     progress.total = TotalSize(regions);
     if (to_file) {
         if (DiskRoom() < progress.total) {
             return ScanStatus::DiskFull;
         }
-        snapshot = OpenTemp();
-        if (!snapshot) {
+        now.snapshot = OpenTemp();
+        if (!now.snapshot) {
             return ScanStatus::DiskFull;
         }
     }
-    std::vector<u8> now(ChunkSize);
+    std::vector<u8> data(ChunkSize);
     std::vector<u64> missing;
     std::vector<u64> found;
     u64 read_bytes = 0;
@@ -463,35 +482,35 @@ ScanStatus MemorySearch::FirstImpl(MemorySource& source,
             const std::size_t size =
                 static_cast<std::size_t>(std::min<u64>(ChunkSize, region.size - offset));
             progress.done += size;
-            if (!ReadMapped(source, address, now.data(), size, missing)) {
+            if (!ReadMapped(source, address, data.data(), size, missing)) {
                 continue;
             }
             read_bytes += size;
             std::size_t kept = WithTest<T>(query, [&](auto test) {
-                return TestBlock<T>(now.data(), now.data(), size, {}, found, test);
+                return TestBlock<T>(data.data(), data.data(), size, {}, found, test);
             });
             kept -= DropMissing<T>(found, address, size, missing);
             if (kept == 0) {
                 continue;
             }
-            count += kept;
+            now.count += kept;
             if (!to_file) {
-                if (count > list_limit) {
+                if (now.count > list_limit) {
                     return ScanStatus::DiskFull; // (First tries again with the file)
                 }
                 ForEachBit(found, [&](std::size_t place) {
                     T value;
-                    std::memcpy(&value, now.data() + place * sizeof(T), sizeof(T));
-                    list.push_back({address + place * sizeof(T), ToBits(value)});
+                    std::memcpy(&value, data.data() + place * sizeof(T), sizeof(T));
+                    now.list.push_back({address + place * sizeof(T), ToBits(value)});
                 });
                 continue;
             }
-            const bool zero = IsAllZero(now.data(), size);
-            if (!zero && std::fwrite(now.data(), 1, size, snapshot.get()) != size) {
+            const bool zero = IsAllZero(data.data(), size);
+            if (!zero && std::fwrite(data.data(), 1, size, now.snapshot.get()) != size) {
                 return ScanStatus::DiskFull;
             }
-            chunks.push_back({address, static_cast<u32>(size), zero,
-                              kept == size / sizeof(T) ? std::vector<u64>{} : found});
+            now.chunks.push_back({address, static_cast<u32>(size), zero,
+                                  kept == size / sizeof(T) ? std::vector<u64>{} : found});
         }
     }
     if (read_bytes == 0) {
@@ -516,12 +535,14 @@ template <typename T>
 ScanStatus MemorySearch::NextImpl(MemorySource& source, const ScanQuery& query,
                                   ScanProgress& progress) {
     progress.done = 0;
+    FreeUndoFile();
     std::vector<u64> missing;
     bool read_any = false;
 
-    if (chunks.empty()) {
+    if (now.chunks.empty()) {
+        const auto& list = now.list;
         progress.total = list.size();
-        std::vector<Item> kept;
+        Places next;
         std::vector<u8> window(WindowSize);
         const bool finished = WithTest<T>(query, [&](auto test) {
             for (std::size_t i = 0; i < list.size();) {
@@ -538,11 +559,12 @@ ScanStatus MemorySearch::NextImpl(MemorySource& source, const ScanQuery& query,
                 if (ReadMapped(source, start, window.data(), size, missing)) {
                     read_any = true;
                     for (std::size_t j = i; j < end; ++j) {
-                        T now;
-                        std::memcpy(&now, window.data() + (list[j].address - start), sizeof(T));
-                        if (test(now, FromBits<T>(list[j].previous)) &&
+                        T value;
+                        std::memcpy(&value, window.data() + (list[j].address - start),
+                                    sizeof(T));
+                        if (test(value, FromBits<T>(list[j].previous)) &&
                             !IsMissing(missing, list[j].address)) {
-                            kept.push_back({list[j].address, ToBits(now)});
+                            next.list.push_back({list[j].address, ToBits(value)});
                         }
                     }
                 }
@@ -557,84 +579,85 @@ ScanStatus MemorySearch::NextImpl(MemorySource& source, const ScanQuery& query,
         if (!read_any && !list.empty()) {
             return ScanStatus::GameGone;
         }
-        list = std::move(kept);
-        count = list.size();
+        next.count = next.list.size();
+        Replace(std::move(next));
         return ScanStatus::Ok;
     }
 
     u64 total = 0;
-    for (const auto& chunk : chunks) {
+    for (const auto& chunk : now.chunks) {
         total += chunk.size;
     }
     progress.total = total;
     // (Most searches keep far less than they start with, so the room is checked on the way)
     u64 room = DiskRoom();
-    File next = OpenTemp();
-    if (!next) {
+    Places next;
+    next.snapshot = OpenTemp();
+    if (!next.snapshot) {
         return ScanStatus::DiskFull;
     }
-    std::vector<Chunk> next_chunks;
-    std::vector<u8> now(ChunkSize);
+    std::vector<u8> data(ChunkSize);
     std::vector<u8> before(ChunkSize);
     std::vector<u64> found;
-    u64 next_count = 0;
-    std::rewind(snapshot.get());
-    for (const auto& chunk : chunks) {
+    std::rewind(now.snapshot.get());
+    for (const auto& chunk : now.chunks) {
         if (progress.cancel) {
             return ScanStatus::Cancelled;
         }
         progress.done += chunk.size;
         if (chunk.zero) {
             std::memset(before.data(), 0, chunk.size);
-        } else if (std::fread(before.data(), 1, chunk.size, snapshot.get()) != chunk.size) {
+        } else if (std::fread(before.data(), 1, chunk.size, now.snapshot.get()) != chunk.size) {
             return ScanStatus::DiskFull;
         }
-        if (!ReadMapped(source, chunk.address, now.data(), chunk.size, missing)) {
+        if (!ReadMapped(source, chunk.address, data.data(), chunk.size, missing)) {
             continue;
         }
         read_any = true;
         std::size_t kept = WithTest<T>(query, [&](auto test) {
-            return TestBlock<T>(now.data(), before.data(), chunk.size, chunk.candidates, found,
+            return TestBlock<T>(data.data(), before.data(), chunk.size, chunk.candidates, found,
                                 test);
         });
         kept -= DropMissing<T>(found, chunk.address, chunk.size, missing);
         if (kept == 0) {
             continue;
         }
-        next_count += kept;
-        const bool zero = IsAllZero(now.data(), chunk.size);
+        next.count += kept;
+        const bool zero = IsAllZero(data.data(), chunk.size);
         if (!zero) {
             if (room < chunk.size ||
-                std::fwrite(now.data(), 1, chunk.size, next.get()) != chunk.size) {
+                std::fwrite(data.data(), 1, chunk.size, next.snapshot.get()) != chunk.size) {
                 return ScanStatus::DiskFull;
             }
             room -= chunk.size;
         }
-        next_chunks.push_back({chunk.address, chunk.size, zero,
+        next.chunks.push_back({chunk.address, chunk.size, zero,
                                kept == chunk.size / sizeof(T) ? std::vector<u64>{} : found});
     }
     if (!read_any) {
         return ScanStatus::GameGone;
     }
-    chunks = std::move(next_chunks);
-    snapshot = std::move(next);
-    count = next_count;
-    return ShrinkToList<T>() ? ScanStatus::Ok : ScanStatus::DiskFull;
+    Replace(std::move(next));
+    if (!ShrinkToList<T>()) {
+        Undo();
+        return ScanStatus::DiskFull;
+    }
+    return ScanStatus::Ok;
 }
 
 template <typename T>
 bool MemorySearch::ShrinkToList() {
-    if (count > list_limit) {
+    if (now.count > list_limit) {
         return true;
     }
     std::vector<Item> items;
-    items.reserve(static_cast<std::size_t>(count));
+    items.reserve(static_cast<std::size_t>(now.count));
     std::vector<u8> data(ChunkSize);
-    std::rewind(snapshot.get());
-    for (const auto& chunk : chunks) {
+    std::rewind(now.snapshot.get());
+    for (const auto& chunk : now.chunks) {
         if (chunk.zero) {
             std::memset(data.data(), 0, chunk.size);
-        } else if (std::fread(data.data(), 1, chunk.size, snapshot.get()) != chunk.size) {
+        } else if (std::fread(data.data(), 1, chunk.size, now.snapshot.get()) != chunk.size) {
             return false;
         }
         const auto add = [&](std::size_t place) {
@@ -650,23 +673,23 @@ bool MemorySearch::ShrinkToList() {
             ForEachBit(chunk.candidates, add);
         }
     }
-    list = std::move(items);
-    chunks = {};
-    snapshot.reset();
+    now.list = std::move(items);
+    now.chunks = {};
+    now.snapshot.reset();
     return true;
 }
 
 std::vector<u64> MemorySearch::Results(std::size_t max) const {
     std::vector<u64> out;
-    out.reserve(static_cast<std::size_t>(std::min<u64>(max, count)));
-    for (const auto& item : list) {
+    out.reserve(static_cast<std::size_t>(std::min<u64>(max, now.count)));
+    for (const auto& item : now.list) {
         if (out.size() == max) {
             return out;
         }
         out.push_back(item.address);
     }
     const std::size_t size = ValueSize(type);
-    for (const auto& chunk : chunks) {
+    for (const auto& chunk : now.chunks) {
         for (std::size_t place = 0; place < chunk.size / size; ++place) {
             if (out.size() == max) {
                 return out;
@@ -674,6 +697,194 @@ std::vector<u64> MemorySearch::Results(std::size_t max) const {
             if (chunk.candidates.empty() ||
                 (chunk.candidates[place / 64] >> (place % 64) & 1) != 0) {
                 out.push_back(chunk.address + place * size);
+            }
+        }
+    }
+    return out;
+}
+
+// Several types at once
+
+namespace {
+/// The query in one type; nothing when what was typed is no value of it
+std::optional<ScanQuery> QueryFor(ValueType type, ScanCompare compare, std::string_view typed) {
+    ScanQuery query{.compare = compare};
+    if (NeedsValue(compare)) {
+        const auto value = ParseValue(type, typed);
+        if (!value) {
+            return std::nullopt;
+        }
+        query.value = *value;
+        query.tolerance = IsFloat(type) ? FloatTolerance(typed) : 0.0;
+    }
+    return query;
+}
+} // Anonymous namespace
+
+ValueSearch::ValueSearch(std::filesystem::path temp_dir_, std::size_t list_limit_)
+    : temp_dir{std::move(temp_dir_)}, list_limit{list_limit_} {}
+
+void ValueSearch::Reset() {
+    searches.clear();
+    can_undo = false;
+    count = 0;
+}
+
+bool ValueSearch::Fits(std::span<const ValueType> types, ScanCompare compare,
+                       std::string_view typed) {
+    return std::any_of(types.begin(), types.end(), [&](ValueType type) {
+        return QueryFor(type, compare, typed).has_value();
+    });
+}
+
+ScanStatus ValueSearch::First(MemorySource& source,
+                              const std::vector<MemoryRegionExtents>& regions,
+                              std::span<const ValueType> types, ScanCompare compare,
+                              std::string_view typed, ScanProgress& progress) {
+    Reset();
+    progress.part = 0;
+    progress.parts = static_cast<u32>(types.size());
+    for (const auto type : types) {
+        const auto query = QueryFor(type, compare, typed);
+        // (Every value of all memory is only remembered for the two most likely types)
+        const bool likely = types.size() == 1 || type == types[0] || type == types[1];
+        if (query && (likely || compare != ScanCompare::Unknown)) {
+            auto search = std::make_unique<MemorySearch>(temp_dir, list_limit);
+            const auto status = search->First(source, regions, type, *query, progress, likely);
+            if (status == ScanStatus::Ok) {
+                searches.push_back(std::move(search));
+            } else if (likely || status != ScanStatus::DiskFull) {
+                Reset();
+                return status;
+            }
+        }
+        ++progress.part;
+    }
+    UpdateCount();
+    return searches.empty() ? ScanStatus::GameGone : ScanStatus::Ok;
+}
+
+ScanStatus ValueSearch::Next(MemorySource& source, ScanCompare compare, std::string_view typed,
+                             ScanProgress& progress) {
+    can_undo = false;
+    progress.part = 0;
+    progress.parts = static_cast<u32>(searches.size());
+    for (auto& search : searches) {
+        search->FreeUndoFile();
+    }
+    bool read_any = false;
+    bool gone = false;
+    for (std::size_t i = 0; i < searches.size(); ++i) {
+        auto& search = *searches[i];
+        const auto query = QueryFor(search.Type(), compare, typed);
+        const bool had_places = search.Count() != 0;
+        const auto status = query ? search.Next(source, *query, progress) : ScanStatus::Ok;
+        if (!query || status == ScanStatus::GameGone) {
+            // (The few places of one type can be gone while the game still runs)
+            gone |= query.has_value();
+            search.DropAll();
+        } else if (status != ScanStatus::Ok) {
+            for (std::size_t done = 0; done < i; ++done) {
+                searches[done]->Undo();
+            }
+            return status;
+        } else {
+            read_any |= had_places;
+        }
+        ++progress.part;
+    }
+    if (gone && !read_any) {
+        for (auto& search : searches) {
+            search->Undo();
+        }
+        return ScanStatus::GameGone;
+    }
+    can_undo = true;
+    count_before = count;
+    UpdateCount();
+    return ScanStatus::Ok;
+}
+
+void ValueSearch::Undo() {
+    if (can_undo) {
+        for (auto& search : searches) {
+            search->Undo();
+        }
+        can_undo = false;
+        count = count_before;
+    }
+}
+
+std::vector<ValueType> ValueSearch::Types() const {
+    std::vector<ValueType> types;
+    for (const auto& search : searches) {
+        types.push_back(search->Type());
+    }
+    return types;
+}
+
+bool ValueSearch::IsShown(ValueType type, const MemorySearch::Item& item) const {
+    const auto also = [&](ValueType other) {
+        return std::any_of(searches.begin(), searches.end(), [&](const auto& search) {
+            if (search->Type() != other) {
+                return false;
+            }
+            const auto& list = search->List();
+            const auto it = std::lower_bound(
+                list.begin(), list.end(), item.address,
+                [](const MemorySearch::Item& a, u64 address) { return a.address < address; });
+            return it != list.end() && it->address == item.address;
+        });
+    };
+    // Bits that make a float of an everyday size (a millionth to a billion) would be an odd
+    // whole number, and the other way round
+    const u32 exponent = static_cast<u32>(item.previous) >> 23 & 0xFF;
+    const bool float_size = exponent >= 107 && exponent <= 157;
+    switch (type) {
+    case ValueType::S16:
+        return !also(ValueType::S32); // A small 32-bit number is a 16-bit one too
+    case ValueType::S32:
+        return !float_size || !also(ValueType::F32);
+    case ValueType::F32:
+        return float_size || !also(ValueType::S32);
+    default:
+        return true;
+    }
+}
+
+void ValueSearch::UpdateCount() {
+    count = 0;
+    for (const auto& search : searches) {
+        const auto& list = search->List();
+        count += list.empty() || searches.size() == 1
+                     ? search->Count()
+                     : static_cast<u64>(std::count_if(
+                           list.begin(), list.end(), [&](const MemorySearch::Item& item) {
+                               return IsShown(search->Type(), item);
+                           }));
+    }
+}
+
+std::vector<FoundPlace> ValueSearch::Results(std::size_t max) const {
+    std::vector<const MemorySearch*> order;
+    for (const auto& search : searches) {
+        order.push_back(search.get());
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [](const auto* a, const auto* b) { return a->Count() < b->Count(); });
+    std::vector<FoundPlace> out;
+    for (const auto* search : order) {
+        if (search->List().empty()) {
+            for (const u64 address : search->Results(max - out.size())) {
+                out.push_back({address, search->Type()});
+            }
+        }
+        for (const auto& item : search->List()) {
+            if (out.size() == max) {
+                break;
+            }
+            if (searches.size() == 1 || IsShown(search->Type(), item)) {
+                out.push_back({item.address, search->Type()});
             }
         }
     }

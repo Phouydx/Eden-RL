@@ -11,10 +11,14 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -41,9 +45,12 @@ namespace {
 
 /// The mod folder the editor's cheats are saved in
 constexpr char CheatFolder[] = "Live Cheat Editor";
+constexpr int MaxPointerDepth = 7;
 constexpr std::size_t MaxResultRows = 500;
+/// The choice in the list of types that searches for several at once
+constexpr u32 AnyNumber = 0xFFFFFFFF;
 
-enum ResultColumn { ResultLocation, ResultValue, ResultColumnCount };
+enum ResultColumn { ResultLocation, ResultType, ResultValue, ResultColumnCount };
 enum EntryColumn {
     EntryFreeze,
     EntryName,
@@ -69,6 +76,39 @@ private:
 
 QString Hex(u64 value) {
     return QStringLiteral("0x") + QString::number(value, 16).toUpper();
+}
+
+std::optional<u64> FromHex(const QJsonValue& value) {
+    bool ok = false;
+    const u64 number = value.toString().toULongLong(&ok, 16);
+    return ok ? std::make_optional(number) : std::nullopt;
+}
+
+QJsonObject ToJson(const PointerPath& path) {
+    QJsonArray offsets;
+    for (const u32 offset : path.offsets) {
+        offsets.append(Hex(offset));
+    }
+    return {{QStringLiteral("main"), Hex(path.main_offset)}, {QStringLiteral("offsets"), offsets}};
+}
+
+std::optional<PointerPath> PathFromJson(const QJsonValue& value, const GameMemoryInfo& game) {
+    const auto object = value.toObject();
+    const auto main_offset = FromHex(object[QStringLiteral("main")]);
+    const auto offsets = object[QStringLiteral("offsets")].toArray();
+    if (!main_offset || *main_offset >= game.main.size || offsets.isEmpty() ||
+        offsets.size() > MaxPointerDepth) {
+        return std::nullopt;
+    }
+    PointerPath path{*main_offset, {}, game.pointer_size};
+    for (const auto& item : offsets) {
+        const auto offset = FromHex(item);
+        if (!offset || *offset > 0xFFFFFFFF) {
+            return std::nullopt;
+        }
+        path.offsets.push_back(static_cast<u32>(*offset));
+    }
+    return path;
 }
 
 QTableWidgetItem* ReadOnlyItem(const QString& text) {
@@ -189,12 +229,17 @@ CheatEditor::~CheatEditor() {
 QWidget* CheatEditor::BuildSearchTab() {
     auto* tab = new QWidget;
     type_box = MakeTypeBox();
-    type_box->setToolTip(tr("How the game stores the value. Counts are usually 32-bit signed; "
-                            "health bars, timers and positions are often Float."));
+    type_box->insertItem(0, tr("Any number"), AnyNumber);
+    type_box->setCurrentIndex(0);
+    type_box->setToolTip(tr("How the game stores the value. \"Any number\" looks for the usual "
+                            "ways at once: 32-bit, 16-bit, Float and Double. Choose 8-bit or "
+                            "64-bit yourself if it finds nothing."));
     compare_box = new QComboBox;
     value_edit = new QLineEdit;
     value_edit->setPlaceholderText(tr("Value"));
     scan_button = new QPushButton;
+    undo_button = new QPushButton(tr("Undo"));
+    undo_button->setToolTip(tr("Back to the places found before the last search"));
     new_button = new QPushButton(tr("New search"));
     add_button = new QPushButton(tr("Keep selected"));
     add_button->setToolTip(tr("Adds the selected places to the list below"));
@@ -204,10 +249,11 @@ QWidget* CheatEditor::BuildSearchTab() {
     row->addWidget(compare_box);
     row->addWidget(value_edit, 1);
     row->addWidget(scan_button);
+    row->addWidget(undo_button);
     row->addWidget(new_button);
 
     result_table =
-        MakeTable({tr("Place"), tr("Value now")}, QAbstractItemView::ExtendedSelection);
+        MakeTable({tr("Place"), tr("Type"), tr("Value now")}, QAbstractItemView::ExtendedSelection);
     result_table->setColumnWidth(ResultLocation, 260);
 
     auto* layout = new QVBoxLayout(tab);
@@ -217,6 +263,7 @@ QWidget* CheatEditor::BuildSearchTab() {
 
     connect(scan_button, &QPushButton::clicked, this, &CheatEditor::Scan);
     connect(value_edit, &QLineEdit::returnPressed, this, &CheatEditor::Scan);
+    connect(undo_button, &QPushButton::clicked, this, &CheatEditor::UndoSearch);
     connect(new_button, &QPushButton::clicked, this, &CheatEditor::NewSearch);
     connect(add_button, &QPushButton::clicked, this, &CheatEditor::AddSelectedResults);
     connect(compare_box, &QComboBox::currentIndexChanged, this, &CheatEditor::UpdateButtons);
@@ -231,13 +278,12 @@ QWidget* CheatEditor::BuildPointerTab() {
     auto* help = new QLabel(
         tr("Games move values around each time they start. A pointer finds the value again.\n"
            "1. Select a value in the list below and find its pointers.\n"
-           "2. Stop the game and start it again, but keep this program open: the list is lost when it "
-           "closes. Then search for the value again and keep it.\n"
+           "2. Stop the game and start it again. Then search for the value again and keep it.\n"
            "3. Select it, then keep only the pointers that lead to it. Repeat until few are left.\n"
            "4. Use one of them for the value, then save it as a cheat."));
     help->setWordWrap(true);
     depth_box = new QSpinBox;
-    depth_box->setRange(1, 7);
+    depth_box->setRange(1, MaxPointerDepth);
     depth_box->setValue(4);
     depth_box->setToolTip(tr("How many pointers to follow. Each one takes another pass."));
     offset_box = new QComboBox;
@@ -367,8 +413,8 @@ void CheatEditor::OnGameChanged(const std::optional<GameMemoryInfo>& now) {
         const bool same_build = last_game && last_game->title_id == game->title_id &&
                                 last_game->build_id == game->build_id;
         if (!same_build) {
-            entries.clear();
-            pointers = {};
+            last_game = game;
+            LoadKept();
         } else if (last_game->session != game->session) {
             // Places in the main module and pointers still say where a value is
             for (auto& entry : entries) {
@@ -408,7 +454,9 @@ void CheatEditor::Refresh() {
     }
     if (busy) {
         const u64 total = std::max<u64>(progress.total, 1);
-        progress_bar->setValue(static_cast<int>(std::min<u64>(progress.done * 1000 / total, 1000)));
+        const u64 part = std::min<u64>(progress.done * 1000 / total, 1000);
+        progress_bar->setValue(
+            static_cast<int>((progress.part * 1000 + part) / std::max<u32>(progress.parts, 1)));
     }
     if (!game) {
         return;
@@ -428,8 +476,8 @@ void CheatEditor::Refresh() {
     };
     if (!busy) {
         for (int row = 0; row < result_table->rowCount(); ++row) {
-            result_table->item(row, ResultValue)
-                ->setText(value_text(results[static_cast<std::size_t>(row)], search.Type()));
+            const auto& place = results[static_cast<std::size_t>(row)];
+            result_table->item(row, ResultValue)->setText(value_text(place.address, place.type));
         }
         const int selected = SelectedEntry();
         const auto type = selected >= 0 ? entries[static_cast<std::size_t>(selected)].type
@@ -473,6 +521,7 @@ void CheatEditor::UpdateButtons() {
     if (!busy) {
         scan_button->setText(search.Active() ? tr("Next search") : tr("First search"));
     }
+    undo_button->setEnabled(ready && search.CanUndo());
     new_button->setEnabled(ready && search.Active());
     add_button->setEnabled(ready && !SelectedRows(*result_table).empty());
     find_pointers_button->setEnabled(ready && selected_known);
@@ -493,6 +542,8 @@ void CheatEditor::RunTask(const QString& what, std::function<void()> work,
     progress.cancel = false;
     progress.done = 0;
     progress.total = 0;
+    progress.part = 0;
+    progress.parts = 1;
     progress_bar->setValue(0);
     status_label->setText(what);
     UpdateButtons();
@@ -554,29 +605,32 @@ void CheatEditor::Scan() {
         return;
     }
     const bool first = !search.Active();
-    const auto type =
-        first ? static_cast<ValueType>(type_box->currentData().toUInt()) : search.Type();
-    ScanQuery query{static_cast<ScanCompare>(compare_box->currentData().toUInt())};
-    if (NeedsValue(query.compare)) {
-        const std::string text = value_edit->text().toStdString();
-        const auto value = ParseValue(type, text);
-        if (!value) {
-            status_label->setText(
-                tr("\"%1\" is not a %2 value.").arg(value_edit->text(), TypeName(type)));
-            return;
+    const auto compare = static_cast<ScanCompare>(compare_box->currentData().toUInt());
+    std::vector<ValueType> types = search.Types();
+    if (first) {
+        if (const u32 choice = type_box->currentData().toUInt(); choice == AnyNumber) {
+            types.assign(ValueSearch::AnyNumber.begin(), ValueSearch::AnyNumber.end());
+        } else {
+            types = {static_cast<ValueType>(choice)};
         }
-        query.value = *value;
-        query.tolerance = IsFloat(type) ? FloatTolerance(text) : 0.0;
+    }
+    const std::string typed = value_edit->text().toStdString();
+    if (!ValueSearch::Fits(types, compare, typed)) {
+        status_label->setText(types.size() == 1 ? tr("\"%1\" is not a %2 value.")
+                                                      .arg(value_edit->text(), TypeName(types[0]))
+                                                : tr("\"%1\" is not a number.")
+                                                      .arg(value_edit->text()));
+        return;
     }
     const u64 session = game->session;
     auto regions =
         first ? system.GetGameMemoryRegions(session) : std::vector<MemoryRegionExtents>{};
     RunTask(
         first ? tr("Searching the game's memory...") : tr("Checking the places found..."),
-        [this, first, type, query, session, regions = std::move(regions)] {
+        [this, first, types, compare, typed, session, regions = std::move(regions)] {
             GameSource source{system, session};
-            scan_status = first ? search.First(source, regions, type, query, progress)
-                                : search.Next(source, query, progress);
+            scan_status = first ? search.First(source, regions, types, compare, typed, progress)
+                                : search.Next(source, compare, typed, progress);
         },
         [this, first] {
             switch (scan_status) {
@@ -585,8 +639,8 @@ void CheatEditor::Scan() {
                     UpdateCompareChoices();
                 }
                 status_label->setText(
-                    search.Count() == 0 ? tr("Nothing left. Start a new search; another type "
-                                             "may fit better.")
+                    search.Count() == 0 ? tr("Nothing left. Undo the last search, or start a "
+                                             "new one; another type may fit better.")
                                         : tr("Places found: %L1. Change the value in the game, then "
                                              "search again.")
                                               .arg(search.Count()));
@@ -614,13 +668,24 @@ void CheatEditor::NewSearch() {
     ShowResults();
 }
 
+void CheatEditor::UndoSearch() {
+    if (busy || !search.CanUndo()) {
+        return;
+    }
+    search.Undo();
+    status_label->setText(
+        tr("Back to the search before. Places found: %L1.").arg(search.Count()));
+    ShowResults();
+}
+
 void CheatEditor::ShowResults() {
     results = search.Results(MaxResultRows);
     result_table->setRowCount(0);
     result_table->setRowCount(static_cast<int>(results.size()));
     for (std::size_t i = 0; i < results.size(); ++i) {
         const int row = static_cast<int>(i);
-        result_table->setItem(row, ResultLocation, ReadOnlyItem(Location(results[i])));
+        result_table->setItem(row, ResultLocation, ReadOnlyItem(Location(results[i].address)));
+        result_table->setItem(row, ResultType, ReadOnlyItem(TypeName(results[i].type)));
         result_table->setItem(row, ResultValue, ReadOnlyItem({}));
     }
     UpdateButtons();
@@ -631,7 +696,8 @@ void CheatEditor::AddSelectedResults() {
         return;
     }
     for (const int row : SelectedRows(*result_table)) {
-        AddEntry(results[static_cast<std::size_t>(row)], search.Type());
+        const auto& place = results[static_cast<std::size_t>(row)];
+        AddEntry(place.address, place.type);
     }
     ShowEntries();
 }
@@ -722,6 +788,7 @@ void CheatEditor::ShowEntries() {
         }
     }
     SendFrozen();
+    StoreKept();
     UpdateButtons();
 }
 
@@ -735,6 +802,7 @@ void CheatEditor::OnEntryEdited(int row, int column) {
     const auto* item = entry_table->item(row, column);
     if (column == EntryName) {
         entry.name = item->text();
+        StoreKept();
         return;
     }
     Follow(entry);
@@ -862,6 +930,7 @@ void CheatEditor::ShowPointers() {
         pointer_table->setItem(row, PointerLeadsTo, ReadOnlyItem({}));
         pointer_table->setItem(row, PointerValue, ReadOnlyItem({}));
     }
+    StoreKept();
     UpdateButtons();
 }
 
@@ -884,6 +953,93 @@ void CheatEditor::UseSelectedPointer() {
     entry.lost = false;
     status_label->setText(tr("%1 now follows this pointer.").arg(entry.name));
     ShowEntries();
+}
+
+// Remembering kept values
+
+QString CheatEditor::KeptFile() const {
+    const auto build = Common::HexToString(last_game->build_id, true).substr(0, 16);
+    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "cheat_editor" /
+                      fmt::format("{:016X}_{}.json", last_game->title_id, build);
+    return QString::fromStdString(Common::FS::PathToUTF8String(path));
+}
+
+void CheatEditor::LoadKept() {
+    entries.clear();
+    pointers = {};
+    stored.clear();
+    QFile file{KeptFile()};
+    if (!file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    stored = file.readAll();
+    const auto root = QJsonDocument::fromJson(stored).object();
+    for (const auto& item : root[QStringLiteral("values")].toArray()) {
+        const auto object = item.toObject();
+        const int type = object[QStringLiteral("type")].toInt(-1);
+        if (type < 0 || type > static_cast<int>(ValueType::F64)) {
+            continue;
+        }
+        Entry entry{.name = object[QStringLiteral("name")].toString(),
+                    .type = static_cast<ValueType>(type)};
+        const auto place = FromHex(object[QStringLiteral("place")]);
+        entry.path = PathFromJson(object[QStringLiteral("pointer")], *last_game);
+        if (!entry.path && place && *place < last_game->main.size) {
+            entry.address = last_game->main.base + *place;
+        } else {
+            // (A pointer is followed on the next refresh)
+            entry.lost = true;
+        }
+        entries.push_back(std::move(entry));
+    }
+    for (const auto& item : root[QStringLiteral("pointers")].toArray()) {
+        if (auto path = PathFromJson(item, *last_game)) {
+            pointers.paths.push_back(std::move(*path));
+        }
+    }
+}
+
+void CheatEditor::StoreKept() {
+    if (!last_game) {
+        return;
+    }
+    QJsonArray values;
+    for (const auto& entry : entries) {
+        QJsonObject object{{QStringLiteral("name"), entry.name},
+                           {QStringLiteral("type"), static_cast<int>(entry.type)}};
+        const u64 offset = entry.address - last_game->main.base;
+        if (entry.path) {
+            object[QStringLiteral("pointer")] = ToJson(*entry.path);
+        } else if (!entry.lost && entry.address >= last_game->main.base &&
+                   offset < last_game->main.size) {
+            object[QStringLiteral("place")] = Hex(offset);
+        }
+        values.append(object);
+    }
+    QJsonArray paths;
+    for (const auto& path : pointers.paths) {
+        paths.append(ToJson(path));
+    }
+    const QByteArray text =
+        values.isEmpty() && paths.isEmpty()
+            ? QByteArray{}
+            : QJsonDocument{QJsonObject{{QStringLiteral("values"), values},
+                                        {QStringLiteral("pointers"), paths}}}
+                  .toJson(QJsonDocument::Compact);
+    if (text == stored) {
+        return;
+    }
+    const QString path = KeptFile();
+    if (text.isEmpty()) {
+        QFile::remove(path);
+        stored = text;
+        return;
+    }
+    QDir{}.mkpath(QFileInfo{path}.path());
+    QSaveFile file{path};
+    if (file.open(QIODevice::WriteOnly) && file.write(text) == text.size() && file.commit()) {
+        stored = text;
+    }
 }
 
 // Cheat files

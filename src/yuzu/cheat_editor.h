@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include <QByteArray>
 #include <QDialog>
 #include <QTimer>
 
@@ -72,6 +73,7 @@ private:
 
     void Scan();
     void NewSearch();
+    void UndoSearch();
     void ShowResults();
     void AddSelectedResults();
     void AddAddress();
@@ -88,6 +90,11 @@ private:
     void KeepMatchingPointers();
     void UseSelectedPointer();
     void ShowPointers();
+
+    /// The kept values and pointers of a game are remembered in a file until it is played again
+    [[nodiscard]] QString KeptFile() const;
+    void LoadKept();
+    void StoreKept();
 
     void SaveAsCheat();
     void ReloadFiles();
@@ -108,10 +115,12 @@ private:
     bool busy{};
     bool stopping{};
     Core::Memory::ScanProgress progress;
-    Core::Memory::MemorySearch search;
+    Core::Memory::ValueSearch search;
     Core::Memory::ScanStatus scan_status{};
-    std::vector<u64> results;
+    std::vector<Core::Memory::FoundPlace> results;
     std::vector<Entry> entries;
+    /// What the file of kept values holds
+    QByteArray stored;
     Core::Memory::PointerSearchResult pointers;
     /// Written by the search while it runs
     Core::Memory::PointerSearchResult found_pointers;
@@ -121,6 +130,7 @@ private:
     QComboBox* compare_box{};
     QLineEdit* value_edit{};
     QPushButton* scan_button{};
+    QPushButton* undo_button{};
     QPushButton* new_button{};
     QPushButton* add_button{};
     QLabel* status_label{};

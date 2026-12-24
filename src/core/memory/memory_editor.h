@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -74,6 +76,9 @@ public:
 struct ScanProgress {
     std::atomic<u64> done{};
     std::atomic<u64> total{};
+    /// Several searches one after the other: which one runs, of how many
+    std::atomic<u32> part{};
+    std::atomic<u32> parts{1};
     std::atomic<bool> cancel{};
 };
 
@@ -112,10 +117,22 @@ public:
     MemorySearch& operator=(const MemorySearch&) = delete;
 
     void Reset();
+    /// Without allow_file, more places than fit in the list count as a full disk
     ScanStatus First(MemorySource& source, const std::vector<MemoryRegionExtents>& regions,
-                     ValueType type, const ScanQuery& query, ScanProgress& progress);
+                     ValueType type, const ScanQuery& query, ScanProgress& progress,
+                     bool allow_file = true);
     /// A scan that does not finish leaves the places found as they were
     ScanStatus Next(MemorySource& source, const ScanQuery& query, ScanProgress& progress);
+    /// A next scan that finds nothing, without looking
+    void DropAll();
+
+    /// Back to the places found before the last next scan (one step)
+    [[nodiscard]] bool CanUndo() const {
+        return undo.has_value();
+    }
+    void Undo();
+    /// Forgets that step if it takes room on the disk
+    void FreeUndoFile();
 
     [[nodiscard]] bool Active() const {
         return active;
@@ -124,10 +141,19 @@ public:
         return type;
     }
     [[nodiscard]] u64 Count() const {
-        return count;
+        return now.count;
     }
     /// The first places found, in address order
     [[nodiscard]] std::vector<u64> Results(std::size_t max) const;
+
+    struct Item {
+        u64 address{};
+        ValueBits previous{};
+    };
+    /// All places found, in address order; empty while they are still too many for a list
+    [[nodiscard]] const std::vector<Item>& List() const {
+        return now.list;
+    }
 
 private:
     struct FileCloser {
@@ -145,10 +171,16 @@ private:
         /// One bit for each place, set while it is a candidate; empty when all of them are
         std::vector<u64> candidates;
     };
-    struct Item {
-        u64 address{};
-        ValueBits previous{};
+    /// The candidates: one of the two holds them
+    struct Places {
+        u64 count{};
+        std::vector<Item> list;
+        std::vector<Chunk> chunks;
+        File snapshot;
     };
+
+    /// Makes these the places found, and the ones before them the step to undo
+    void Replace(Places places);
 
     template <typename T>
     ScanStatus FirstImpl(MemorySource& source, const std::vector<MemoryRegionExtents>& regions,
@@ -167,11 +199,63 @@ private:
 
     bool active{};
     ValueType type{ValueType::U32};
+    Places now;
+    std::optional<Places> undo;
+};
+
+struct FoundPlace {
+    u64 address{};
+    ValueType type{};
+};
+
+/// A search in one or several types at once, for a user who does not know how the game stores the
+/// value
+class ValueSearch {
+public:
+    /// What "any number" looks for. 8-bit is left out: small numbers are in millions of bytes.
+    static constexpr std::array AnyNumber{ValueType::S32, ValueType::F32, ValueType::S16,
+                                          ValueType::F64};
+
+    explicit ValueSearch(std::filesystem::path temp_dir,
+                         std::size_t list_limit = MemorySearch::DefaultListLimit);
+
+    void Reset();
+    /// Whether what the user typed is a value of at least one of the types
+    [[nodiscard]] static bool Fits(std::span<const ValueType> types, ScanCompare compare,
+                                   std::string_view typed);
+    ScanStatus First(MemorySource& source, const std::vector<MemoryRegionExtents>& regions,
+                     std::span<const ValueType> types, ScanCompare compare, std::string_view typed,
+                     ScanProgress& progress);
+    /// A scan that does not finish leaves the places found as they were
+    ScanStatus Next(MemorySource& source, ScanCompare compare, std::string_view typed,
+                    ScanProgress& progress);
+    [[nodiscard]] bool CanUndo() const {
+        return can_undo;
+    }
+    void Undo();
+
+    [[nodiscard]] bool Active() const {
+        return !searches.empty();
+    }
+    /// The types still searched for
+    [[nodiscard]] std::vector<ValueType> Types() const;
+    [[nodiscard]] u64 Count() const {
+        return count;
+    }
+    /// The first places found; the types that found the fewest come first
+    [[nodiscard]] std::vector<FoundPlace> Results(std::size_t max) const;
+
+private:
+    /// The same place can fit several types; it is only shown as the likeliest one
+    [[nodiscard]] bool IsShown(ValueType type, const MemorySearch::Item& item) const;
+    void UpdateCount();
+
+    std::filesystem::path temp_dir;
+    std::size_t list_limit;
+    std::vector<std::unique_ptr<MemorySearch>> searches;
+    bool can_undo{};
     u64 count{};
-    // One of the two holds the candidates
-    std::vector<Item> list;
-    std::vector<Chunk> chunks;
-    File snapshot;
+    u64 count_before{};
 };
 
 struct PointerSearchOptions {
