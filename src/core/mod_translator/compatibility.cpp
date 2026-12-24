@@ -7,7 +7,7 @@
 #include <iterator>
 #include <system_error>
 
-#include "frontend_common/mod_translator/compatibility.h"
+#include "core/mod_translator/compatibility.h"
 
 namespace ModTranslator {
 namespace fs = std::filesystem;
@@ -112,9 +112,10 @@ std::vector<SourceMod> ScanMods(const fs::path& folder) {
 }
 
 const AddressMap* Translator::MapFrom(const std::string& source_build) const {
+    const auto source = NormalizeBuildId(source_build);
+    const auto target = NormalizeBuildId(target_build);
     const auto it = std::ranges::find_if(maps, [&](const AddressMap& map) {
-        return map.SourceBuild() == source_build &&
-               map.TargetBuild() == NormalizeBuildId(target_build);
+        return map.SourceBuild() == source && map.TargetBuild() == target;
     });
     return it == maps.end() ? nullptr : &*it;
 }

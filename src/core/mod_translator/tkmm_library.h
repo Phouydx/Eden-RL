@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "frontend_common/mod_translator/code_patch.h"
+#include "core/mod_translator/code_patch.h"
 
 namespace ModTranslator {
 

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <mutex>
 #include "common/common_types.h"
@@ -13,6 +14,7 @@
 #include "core/file_sys/fs_filesystem.h"
 #include "core/file_sys/vfs/vfs.h"
 #include "core/hle/result.h"
+#include "core/mod_translator/merge_builder.h"
 
 namespace Core {
 class System;
@@ -121,6 +123,11 @@ public:
 
     FileSys::VirtualDir GetBCATDirectory(u64 title_id) const;
 
+    /// Uses the mod translator's merge in place of the mod manager's, if there is one that fits
+    /// this version of the game. Called while the game is loading.
+    void SelectTranslatedMods(u64 title_id, const std::array<u8, 0x20>& build_id) const;
+    ModTranslator::MergeState GetTranslatedModsState() const;
+
     FileSys::ExternalContentProvider* GetExternalContentProvider() const;
 
     // Creates the SaveData, SDMC, and BIS Factories. Should be called once and before any function
@@ -145,6 +152,15 @@ private:
     std::unique_ptr<FileSys::BISFactory> bis_factory;
 
     std::unique_ptr<FileSys::ExternalContentProvider> external_provider;
+
+    // Chosen while loading a game, through the const reference the loader holds.
+    struct TranslatedMods {
+        u64 title_id{};
+        ModTranslator::MergeState state{};
+        FileSys::VirtualDir directory;
+        std::string replaced_mod; // empty when it replaces the SD card's mod folder
+    };
+    mutable TranslatedMods translated_mods;
 
     std::unique_ptr<FileSys::XCI> gamecard;
     std::unique_ptr<FileSys::RegisteredCache> gamecard_registered;

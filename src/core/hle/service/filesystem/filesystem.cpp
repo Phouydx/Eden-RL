@@ -9,6 +9,7 @@
 #include "common/assert.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -23,6 +24,7 @@
 #include "core/file_sys/sdmc_factory.h"
 #include "core/file_sys/vfs/vfs.h"
 #include "core/file_sys/vfs/vfs_offset.h"
+#include "core/file_sys/vfs/vfs_replaced.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/fsp/fsp_ldr.h"
 #include "core/hle/service/filesystem/fsp/fsp_pr.h"
@@ -654,7 +656,13 @@ FileSys::VirtualDir FileSystemController::GetModificationLoadRoot(u64 title_id) 
     if (bis_factory == nullptr)
         return nullptr;
 
-    return bis_factory->GetModificationLoadRoot(title_id);
+    auto root = bis_factory->GetModificationLoadRoot(title_id);
+    if (root != nullptr && translated_mods.title_id == title_id &&
+        translated_mods.directory != nullptr && !translated_mods.replaced_mod.empty()) {
+        return std::make_shared<FileSys::ReplacedSubdirectory>(
+            std::move(root), translated_mods.replaced_mod, translated_mods.directory);
+    }
+    return root;
 }
 
 FileSys::VirtualDir FileSystemController::GetSDMCModificationLoadRoot(u64 title_id) const {
@@ -664,7 +672,54 @@ FileSys::VirtualDir FileSystemController::GetSDMCModificationLoadRoot(u64 title_
         return nullptr;
     }
 
+    if (translated_mods.title_id == title_id && translated_mods.directory != nullptr &&
+        translated_mods.replaced_mod.empty()) {
+        return translated_mods.directory;
+    }
+
     return sdmc_factory->GetSDMCModificationLoadRoot(title_id);
+}
+
+void FileSystemController::SelectTranslatedMods(u64 title_id,
+                                                const std::array<u8, 0x20>& build_id) const {
+    namespace fs = std::filesystem;
+    using Common::FS::EdenPath;
+
+    const auto title = fmt::format("{:016X}", title_id);
+    const auto merge = ModTranslator::FindMerge(
+        ModTranslator::GetGameFolder(Common::FS::GetEdenPath(EdenPath::EdenDir), title),
+        Common::HexToString(build_id));
+    translated_mods = {title_id, merge.state, nullptr, {}};
+    if (merge.state == ModTranslator::MergeState::Outdated) {
+        LOG_WARNING(Service_FS, "The translated mods for {} are out of date and won't be used",
+                    title);
+    }
+    if (merge.state != ModTranslator::MergeState::Ready) {
+        return;
+    }
+
+    const auto slot = ModTranslator::FindSlot(
+        merge.tkmm_merge, Common::FS::GetEdenPath(EdenPath::SDMCDir),
+        Common::FS::GetEdenPath(EdenPath::LoadDir), title);
+    if (!slot) {
+        LOG_WARNING(Service_FS, "The translated mods for {} replace a folder Eden doesn't load",
+                    title);
+        translated_mods.state = ModTranslator::MergeState::Outdated;
+        return;
+    }
+    translated_mods.replaced_mod = *slot;
+    translated_mods.directory = system.GetFilesystem()->OpenDirectory(
+        Common::FS::PathToUTF8String(merge.folder), FileSys::OpenMode::Read);
+    if (translated_mods.directory == nullptr) {
+        translated_mods.state = ModTranslator::MergeState::Outdated;
+        return;
+    }
+    LOG_INFO(Service_FS, "Using the translated mods for {} instead of {}", title,
+             Common::FS::PathToUTF8String(merge.tkmm_merge));
+}
+
+ModTranslator::MergeState FileSystemController::GetTranslatedModsState() const {
+    return translated_mods.state;
 }
 
 FileSys::VirtualDir FileSystemController::GetModificationDumpRoot(u64 title_id) const {

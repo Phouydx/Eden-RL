@@ -7,7 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 
-#include "frontend_common/mod_translator/tkmm_library.h"
+#include "core/mod_translator/tkmm_library.h"
 
 namespace ModTranslator {
 namespace {

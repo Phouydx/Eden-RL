@@ -9,7 +9,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "frontend_common/mod_translator/merge_builder.h"
+#include "core/mod_translator/merge_builder.h"
+#include "core/mod_translator/translator.h"
 
 using namespace ModTranslator;
 namespace fs = std::filesystem;
@@ -598,4 +599,85 @@ TEST_CASE("ModTranslator: a shared plugin does not mix up two mods", "[mod_trans
     REQUIRE(setup.sources.at(0).patches.size() == 1);
     REQUIRE(setup.Build().ok);
     CHECK_FALSE(setup.Merged().bytes.contains(0x1900));
+}
+
+TEST_CASE("ModTranslator: checking mods writes nothing", "[mod_translator]") {
+    Setup setup{{{"A", {{{Old, {{0x1000, 1}}}}, {Plugin(1)}}}}};
+    auto request = setup.Request();
+    request.check_only = true;
+    const auto checked = BuildMerge(request);
+    REQUIRE(checked.ok);
+    CHECK(checked.mods.at(0).verdict == Verdict::NeedsCheck);
+    CHECK_FALSE(fs::exists(setup.root / "eden_rl"));
+    CHECK_FALSE(fs::exists(setup.root / "eden_rl.new"));
+
+    REQUIRE(setup.Build().ok);
+    const auto good = setup.Tree("eden_rl");
+    CHECK(BuildMerge(request).ok);
+    CHECK(setup.Tree("eden_rl") == good);
+}
+
+TEST_CASE("ModTranslator: the game finds the merge that fits it", "[mod_translator]") {
+    Setup setup{{{"A", {{{Old, {{0x1000, 1}}}}, {}}}}};
+    const auto game = setup.root / "game";
+    CHECK(FindMerge(game, New).state == MergeState::None);
+    auto request = setup.Request();
+    request.output = game / "TKMM";
+    REQUIRE(BuildMerge(request).ok);
+
+    auto found = FindMerge(game, New + std::string(24, '0'));
+    CHECK(found.state == MergeState::Ready);
+    CHECK(found.folder == game / "TKMM");
+    CHECK(fs::equivalent(found.tkmm_merge, setup.root / "merged"));
+    CHECK(FindMerge(game, Old).state == MergeState::Outdated);
+
+    REQUIRE(SetMergeEnabled(game, false));
+    CHECK(FindMerge(game, New).state == MergeState::Off);
+    REQUIRE(SetMergeEnabled(game, true));
+    REQUIRE(SetMergeEnabled(game, true));
+    CHECK(FindMerge(game, New).state == MergeState::Ready);
+
+    Setup::Write(setup.root / "merged/romfs/new.bin", Bytes(3));
+    CHECK(FindMerge(game, New).state == MergeState::Outdated);
+    fs::remove(setup.root / "merged/romfs/new.bin");
+
+    // What an interrupted merge leaves behind is not used.
+    fs::rename(game / "TKMM", game / "TKMM.new");
+    CHECK(FindMerge(game, New).state == MergeState::None);
+    fs::rename(game / "TKMM.new", game / "TKMM");
+    fs::remove_all(setup.root / "merged");
+    CHECK(FindMerge(game, New).state == MergeState::Outdated);
+}
+
+TEST_CASE("ModTranslator: only merges in folders Eden loads are replaced", "[mod_translator]") {
+    Setup setup{{}};
+    const auto sd = setup.root / "sd";
+    const auto load = setup.root / "load";
+    const std::string title = "0100F2C0115B6000";
+    CHECK_FALSE(FindSlot(setup.root / "merged", sd, load, title));
+    fs::create_directories(sd / "atmosphere/contents" / title);
+    fs::create_directories(load / title / "TKMM");
+    fs::create_directories(load / "0100000000010000/TKMM");
+    CHECK(FindSlot(sd / "atmosphere/contents" / title, sd, load, title) == "");
+    CHECK(FindSlot(load / title / "TKMM", sd, load, title) == "TKMM");
+    CHECK(FindSlot(load / title / "." / "TKMM" / "", sd, load, title) == "TKMM");
+    CHECK_FALSE(FindSlot(load / "0100000000010000/TKMM", sd, load, title));
+    CHECK_FALSE(FindSlot(load / title, sd, load, title));
+    CHECK_FALSE(FindSlot(setup.root / "merged", sd, load, title));
+}
+
+TEST_CASE("ModTranslator: address maps are picked by game version", "[mod_translator]") {
+    Setup setup{{}};
+    const auto maps = setup.root / "maps";
+    CHECK(MakeTranslator(maps, New).maps.empty());
+    fs::create_directories(maps);
+    REQUIRE(TestMap().Save(maps / "a.map"));
+    REQUIRE(AddressMap(New, Old, {}).Save(maps / "b.map"));
+    Setup::Write(maps / "broken.map", Bytes(50, 'x'));
+    const auto translator = MakeTranslator(maps, New + std::string(24, '0'));
+    CHECK(translator.maps.size() == 1);
+    CHECK(translator.MapFrom(Old) != nullptr);
+    CHECK(translator.version_name(Old) == "1.2.1");
+    CHECK(translator.version_name("1234").empty());
+    CHECK(MakeTranslator(maps, "1234").maps.empty());
 }

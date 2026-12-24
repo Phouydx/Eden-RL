@@ -235,6 +235,7 @@ add_executable(yuzu
     deps_dialog.ui
 
     data_dialog.h data_dialog.cpp data_dialog.ui
+    mod_translator_dialog.h mod_translator_dialog.cpp
     data_widget.ui
     ryujinx_dialog.h ryujinx_dialog.cpp ryujinx_dialog.ui
     main_window.h main_window.cpp main.ui

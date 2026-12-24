@@ -68,6 +68,11 @@ public:
     // - Game Updates
     [[nodiscard]] VirtualDir PatchExeFS(VirtualDir exefs) const;
 
+    // The enabled update's ExeFS, or the given one without an update. No mods are applied.
+    [[nodiscard]] VirtualDir UpdateExeFS(VirtualDir exefs) const;
+
+    [[nodiscard]] static std::optional<BuildID> ReadGameBuildID(const VirtualDir& exefs);
+
     // Currently tracked NSO patches:
     // - IPS
     // - IPSwitch

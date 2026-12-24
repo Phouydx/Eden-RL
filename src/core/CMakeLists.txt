@@ -171,6 +171,8 @@ add_library(core STATIC
     file_sys/vfs/vfs_layered.cpp
     file_sys/vfs/vfs_layered.h
     file_sys/vfs/vfs_offset.cpp
+    file_sys/vfs/vfs_replaced.cpp
+    file_sys/vfs/vfs_replaced.h
     file_sys/vfs/vfs_offset.h
     file_sys/vfs/vfs_real.cpp
     file_sys/vfs/vfs_real.h
@@ -1158,6 +1160,18 @@ add_library(core STATIC
     memory/dmnt_cheat_types.h
     memory/dmnt_cheat_vm.cpp
     memory/dmnt_cheat_vm.h
+    mod_translator/address_map.cpp
+    mod_translator/address_map.h
+    mod_translator/code_patch.cpp
+    mod_translator/code_patch.h
+    mod_translator/compatibility.cpp
+    mod_translator/compatibility.h
+    mod_translator/merge_builder.cpp
+    mod_translator/merge_builder.h
+    mod_translator/tkmm_library.cpp
+    mod_translator/tkmm_library.h
+    mod_translator/translator.cpp
+    mod_translator/translator.h
     perf_stats.cpp
     perf_stats.h
     reporter.cpp

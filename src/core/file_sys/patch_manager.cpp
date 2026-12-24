@@ -170,9 +170,7 @@ u64 PatchManager::GetTitleID() const {
     return title_id;
 }
 
-VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
-    LOG_INFO(Loader, "Patching ExeFS for title_id={:016X}", title_id);
-
+VirtualDir PatchManager::UpdateExeFS(VirtualDir exefs) const {
     if (exefs == nullptr)
         return exefs;
 
@@ -302,6 +300,31 @@ VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
                  FormatTitleVersion(content_provider.GetEntryVersion(update_tid).value_or(0)));
         exefs = update->GetExeFS();
     }
+
+    return exefs;
+}
+
+std::optional<PatchManager::BuildID> PatchManager::ReadGameBuildID(const VirtualDir& exefs) {
+    const auto main = exefs != nullptr ? exefs->GetFile("main") : nullptr;
+    Loader::NSOHeader header{};
+    if (main == nullptr || main->ReadObject(&header) != sizeof(header) ||
+        header.magic != Common::MakeMagic('N', 'S', 'O', '0')) {
+        return std::nullopt;
+    }
+    return header.build_id;
+}
+
+VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
+    LOG_INFO(Loader, "Patching ExeFS for title_id={:016X}", title_id);
+
+    exefs = UpdateExeFS(std::move(exefs));
+    if (exefs == nullptr)
+        return exefs;
+
+    const auto& disabled = Settings::values.disabled_addons[title_id];
+
+    // The version of the game's own code decides which translated mods fit.
+    fs_controller.SelectTranslatedMods(title_id, ReadGameBuildID(exefs).value_or(BuildID{}));
 
     // LayeredExeFS
     const auto load_dir = fs_controller.GetModificationLoadRoot(title_id);

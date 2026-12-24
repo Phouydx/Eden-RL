@@ -7,7 +7,7 @@
 #include <set>
 #include <system_error>
 
-#include "frontend_common/mod_translator/merge_builder.h"
+#include "core/mod_translator/merge_builder.h"
 
 namespace ModTranslator {
 namespace fs = std::filesystem;
@@ -17,6 +17,7 @@ using Bytes = std::vector<std::uint8_t>;
 
 constexpr const char* ManifestName = "eden_rl_merge.txt";
 constexpr const char* ManifestHeader = "eden-rl-merge 1";
+constexpr const char* OffName = "off.txt";
 constexpr const char* PatchName = "eden_rl_merged.pchtxt";
 constexpr std::size_t MaxPlugins = 9; // TKMM's own limit
 
@@ -198,6 +199,11 @@ public:
         CheckPlugins();
         MergePatches(result);
 
+        if (request.check_only) {
+            CollectReports(result);
+            return;
+        }
+
         const auto staging = Sibling(".new");
         fs::remove_all(staging);
         try {
@@ -216,11 +222,15 @@ public:
             throw;
         }
 
+        CollectReports(result);
+    }
+
+private:
+    void CollectReports(MergeResult& result) {
         for (auto it = mods.rbegin(); it != mods.rend(); ++it)
             result.mods.push_back(std::move(it->report));
     }
 
-private:
     fs::path Sibling(const char* suffix) const {
         auto path = request.output;
         if (!path.has_filename())
@@ -608,6 +618,68 @@ bool IsMergeCurrent(const fs::path& output, const fs::path& tkmm_merge,
     } catch (...) {
         return false;
     }
+}
+
+ExistingMerge FindMerge(const fs::path& game_folder, const std::string& target_build) {
+    ExistingMerge merge;
+    std::error_code ec;
+    for (fs::directory_iterator it{game_folder, ec}, end; !ec && it != end; it.increment(ec)) {
+        std::ifstream file{it->path() / ManifestName};
+        std::string line;
+        for (int i = 0; i < 4; ++i)
+            std::getline(file, line);
+        // Staging folders of an interrupted merge are never used.
+        const auto name = Utf8(it->path().filename());
+        if (!file || line.empty() || name.ends_with(".new") || name.ends_with(".old"))
+            continue;
+        merge.folder = it->path();
+        merge.tkmm_merge = FromUtf8(line);
+        merge.state = fs::exists(game_folder / OffName, ec) ? MergeState::Off
+                      : IsMergeCurrent(merge.folder, merge.tkmm_merge, target_build)
+                          ? MergeState::Ready
+                          : MergeState::Outdated;
+        return merge;
+    }
+    return merge;
+}
+
+fs::path GetGameFolder(const fs::path& eden_folder, const std::string& title) {
+    return eden_folder / "mod_translator" / "merged" / title;
+}
+
+fs::path GetModsFolder(const fs::path& eden_folder, const std::string& title) {
+    return eden_folder / "mod_translator" / "mods" / title;
+}
+
+fs::path GetMapsFolder(const fs::path& eden_folder) {
+    return eden_folder / "mod_translator" / "maps";
+}
+
+std::optional<std::string> FindSlot(const fs::path& tkmm_merge, const fs::path& sd_card,
+                                    const fs::path& load, const std::string& title) {
+    std::error_code ec;
+    const auto game = load / title;
+    if (fs::equivalent(tkmm_merge, sd_card / "atmosphere" / "contents" / title, ec))
+        return std::string{};
+    for (fs::directory_iterator it{game, ec}, end; !ec && it != end; it.increment(ec)) {
+        std::error_code compare;
+        if (it->is_directory(compare) && fs::equivalent(tkmm_merge, it->path(), compare))
+            return Utf8(it->path().filename());
+    }
+    return std::nullopt;
+}
+
+bool SetMergeEnabled(const fs::path& game_folder, bool enabled) {
+    std::error_code ec;
+    if (enabled) {
+        fs::remove(game_folder / OffName, ec);
+        return !ec;
+    }
+    fs::create_directories(game_folder, ec);
+    std::ofstream file{game_folder / OffName};
+    file << "The merge is switched off\n";
+    file.close();
+    return !file.fail();
 }
 
 } // namespace ModTranslator

@@ -31,6 +31,7 @@
 
 #include "bootmanager.h"
 #include "loading_screen.h"
+#include "mod_translator_dialog.h"
 #include "ryujinx_dialog.h"
 #include "set_play_time_dialog.h"
 #include "util/util.h"
@@ -115,6 +116,7 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 
 // Common //
 #include "common/fs/fs.h"
+#include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/memory_detect.h"
 #include "common/scm_rev.h"
@@ -1574,6 +1576,8 @@ void MainWindow::ConnectWidgetEvents() {
     connect(game_list, &GameList::VerifyIntegrityRequested, this,
             &MainWindow::OnGameListVerifyIntegrity);
     connect(game_list, &GameList::CopyTIDRequested, this, &MainWindow::OnGameListCopyTID);
+    connect(game_list, &GameList::TranslateModsRequested, this,
+            &MainWindow::OnGameListTranslateMods);
     connect(game_list, &GameList::NavigateToGamedbEntryRequested, this,
             &MainWindow::OnGameListNavigateToGamedbEntry);
     connect(game_list, &GameList::CreateShortcut, this, &MainWindow::OnGameListCreateShortcut);
@@ -2119,6 +2123,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     if (!LoadROM(filename, params)) {
         return;
+    }
+
+    if (QtCommon::system->GetFileSystemController().GetTranslatedModsState() ==
+        ModTranslator::MergeState::Outdated) {
+        QMessageBox::information(
+            this, tr("Mod Translator"),
+            tr("The game version or TKMM's merge has changed since Eden made its own merge. The "
+               "game starts with TKMM's merge. To update Eden's, right-click the game and open "
+               "Mod Translator."));
     }
 
     QtCommon::system->SetShuttingDown(false);
@@ -2781,6 +2794,31 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
 // END
 void MainWindow::OnGameListVerifyIntegrity(const std::string& game_path) {
     QtCommon::Content::VerifyGameContents(game_path);
+}
+
+void MainWindow::OnGameListTranslateMods(u64 program_id, const std::string& game_path) {
+    // The version of the game that would start now, without any mods.
+    ConfigureFilesystemProvider(game_path);
+    const auto& content = QtCommon::system->GetContentProvider();
+    const auto base = content.GetEntry(program_id, FileSys::ContentRecordType::Program);
+    const FileSys::PatchManager patches{program_id, QtCommon::system->GetFileSystemController(),
+                                        content};
+    const auto exefs = base != nullptr ? patches.UpdateExeFS(base->GetExeFS()) : nullptr;
+    const auto build_id = FileSys::PatchManager::ReadGameBuildID(exefs);
+    if (!build_id) {
+        QMessageBox::warning(this, tr("Mod Translator"),
+                             tr("The version of this game could not be read."));
+        return;
+    }
+
+    ModTranslatorDialog dialog{this,
+                               {Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir),
+                                Common::FS::GetEdenPath(Common::FS::EdenPath::SDMCDir),
+                                Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir)},
+                               fmt::format("{:016X}", program_id),
+                               Common::HexToString(*build_id),
+                               [](const QString& zip) { return QtCommon::Mod::ExtractMod(zip); }};
+    dialog.exec();
 }
 
 void MainWindow::OnGameListCopyTID(u64 program_id) {

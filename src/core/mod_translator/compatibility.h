@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
-#include "frontend_common/mod_translator/address_map.h"
-#include "frontend_common/mod_translator/code_patch.h"
+#include "core/mod_translator/address_map.h"
+#include "core/mod_translator/code_patch.h"
 
 namespace ModTranslator {
 

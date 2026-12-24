@@ -7,7 +7,7 @@
 #include <sstream>
 #include <utility>
 
-#include "frontend_common/mod_translator/address_map.h"
+#include "core/mod_translator/address_map.h"
 
 namespace ModTranslator {
 namespace {
