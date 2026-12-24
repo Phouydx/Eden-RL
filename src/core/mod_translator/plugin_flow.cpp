@@ -1141,7 +1141,7 @@ private:
             effect.o2 = value;
             effect.p2 = origin;
             AddEffect(effect);
-        } else if (o != 0) {
+        } else if (o != 0 && o < AddressLimit) {
             found->uses.insert({o, IsGame(t) ? kind : GameUse::Kind::Indexed, pc,
                                 has_value && IsGame(t), value, Unpack(origin)});
         }
