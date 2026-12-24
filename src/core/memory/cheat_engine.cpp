@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -110,20 +111,23 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
     const bool have_current =
         size <= current.size() &&
         process.GetMemory().ReadBlockUnsafe(address, current.data(), size);
+    const std::span<const u8> bytes{static_cast<const u8*>(data), static_cast<std::size_t>(size)};
     if (have_current && std::memcmp(current.data(), data, size) == 0) {
+        // (Two cheats can make the same change; it stays until both are off)
+        if (changes.IsTracked(address, size)) {
+            changes.Record(running_cheat, address, current, bytes);
+        }
         return;
     }
     const bool code = IsExecutable(process, address) || IsExecutable(process, address + size - 1);
     // Code and constants are kept as they were first, to put them back when the cheat is turned
     // off: the game never writes them again itself
-    // (cheat writes are 1 to 8 bytes, so the bytes read above are the originals)
-    if (have_current && (code || IsReadOnly(process, address))) {
-        for (u64 i = 0; i < size; ++i) {
-            original_code.try_emplace(address + i, current[i]);
-        }
-    }
+    const bool keep = have_current && (code || IsReadOnly(process, address));
     if (!process.GetMemory().WriteBlock(address, data, size)) {
         return;
+    }
+    if (keep) {
+        changes.Record(running_cheat, address, current, bytes);
     }
     // Only code needs the translated code dropped. Invalidating on every data write halted every
     // emulated core and searched its translated blocks, at a cost that grows as more code is
@@ -136,20 +140,13 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
 
 void StandardVmCallbacks::RestoreOriginalCode() {
     std::size_t restored = 0;
-    for (auto it = original_code.begin(); it != original_code.end();) {
-        // One run of neighbouring bytes at a time
-        const VAddr start = it->first;
-        std::vector<u8> run;
-        for (VAddr next = start; it != original_code.end() && it->first == next; ++it, ++next) {
-            run.push_back(it->second);
-        }
+    for (const auto& [start, run] : changes.TakeRestores()) {
         if (process.GetMemory().IsValidVirtualAddress(start) &&
             process.GetMemory().WriteBlock(start, run.data(), run.size())) {
             Core::InvalidateInstructionCacheRange(&process, start, run.size());
             restored += run.size();
         }
     }
-    original_code.clear();
     LOG_INFO(CheatEngine, "A cheat was turned off: put back {} bytes of the game's code", restored);
 }
 
@@ -281,22 +278,27 @@ bool CheatEngine::SetCheatEnabled(u32 id, bool enabled) {
         if (!cheat.is_master && cheat.enabled != enabled && IsInGroup(menu, cheat.cheat_id, id)) {
             cheat.enabled = enabled;
             is_pending_reload = true;
-            is_pending_restore = is_pending_restore || !enabled;
+            if (!enabled) {
+                CodeChanges().Release(cheat.cheat_id);
+                is_pending_restore = true;
+            }
         }
     }
     return true;
 }
 
+CheatCodeChanges& CheatEngine::CodeChanges() {
+    return static_cast<StandardVmCallbacks*>(vm.GetCallbacks())->CodeChanges();
+}
+
 void CheatEngine::Reload(CheatList list) {
     // (Several files can have a cheat of the same name: those are matched in order)
     std::unordered_map<std::string, std::vector<const CheatEntry*>> before;
-    std::size_t were_on = 0;
     for (const auto& cheat : cheats) {
         before[EntryPath(menu, cheat.cheat_id)].push_back(&cheat);
-        were_on += cheat.enabled ? 1 : 0;
     }
     std::unordered_map<std::string, std::size_t> used;
-    std::size_t still_on = 0;
+    std::unordered_map<u32, u32> still_on; // old id -> new id
     for (auto& cheat : list.cheats) {
         const std::string path = EntryPath(list.menu, cheat.cheat_id);
         const auto it = before.find(path);
@@ -306,12 +308,11 @@ void CheatEngine::Reload(CheatList list) {
         cheat.enabled = cheat.is_master || (old != nullptr ? old->enabled : cheat.enabled);
         if (old != nullptr && old->enabled && cheat.enabled &&
             old->definition.opcodes == cheat.definition.opcodes) {
-            ++still_on;
+            still_on.emplace(old->cheat_id, cheat.cheat_id);
         }
     }
-    // Only when a cheat went away or changed: putting the code back also undoes what a cheat did
-    // on a button press
-    is_pending_restore = is_pending_restore || still_on != were_on;
+    CodeChanges().Renumber(still_on);
+    is_pending_restore = true;
     cheats = std::move(list.cheats);
     menu = std::move(list.menu);
     is_pending_reload = true;

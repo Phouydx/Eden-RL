@@ -12,6 +12,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/memory/cheat_code_changes.h"
 #include "core/memory/cheat_parser.h"
 #include "core/memory/dmnt_cheat_vm.h"
 #include "core/memory/memory_editor.h"
@@ -98,11 +99,15 @@ public:
     }
     void MemoryWriteUnsafe(VAddr address, const void* data, u64 size) override {
         if (u8* const at = game.At(address, size)) {
+            changes.Record(running, address, {at, size}, {static_cast<const u8*>(data), size});
             std::memcpy(at, data, size);
         }
     }
+    void SetRunningCheat(u32 cheat_id) override {
+        running = cheat_id;
+    }
     u64 HidKeysDown() override {
-        return 0;
+        return keys;
     }
     void PauseProcess() override {}
     void ResumeProcess() override {}
@@ -112,8 +117,18 @@ public:
         return false;
     }
 
+    void Restore() {
+        for (const auto& [address, bytes] : changes.TakeRestores()) {
+            std::memcpy(game.At(address, bytes.size()), bytes.data(), bytes.size());
+        }
+    }
+
+    u64 keys{};
+    CheatCodeChanges changes;
+
 private:
     FakeGame& game;
+    u32 running{};
 };
 
 std::size_t RunCheats(FakeGame& game, std::string_view text) {
@@ -356,4 +371,58 @@ TEST_CASE("MemoryEditor: fixed cheats write only their value", "[core]") {
         REQUIRE(game.Get<u64>(HeapBase + 0x5000) == value);
     }
     REQUIRE(!StaticCheat(CheatRegion::Main, u64{1} << 40, ValueType::U8, 1));
+}
+
+TEST_CASE("MemoryEditor: turning a cheat off undoes that cheat alone", "[core]") {
+    // A patches always; B only while L is held, one place shared with A; C repeats A's change
+    const auto list = TextCheatParser{true}.Parse(
+        "[A]\n04000000 00000100 11111111\n04000000 00000200 11111111\n"
+        "[B]\n80000040\n04000000 00000200 22222222\n04000000 00000300 22222222\n20000000\n"
+        "[C]\n04000000 00000100 11111111\n");
+    REQUIRE(list.cheats.size() == 3);
+    const u32 a = list.cheats[0].cheat_id;
+    const u32 b = list.cheats[1].cheat_id;
+    const u32 c = list.cheats[2].cheat_id;
+    FakeGame game{0x1000, 0x1000};
+    for (const u64 offset : {0x100, 0x200, 0x300}) {
+        game.Set<u32>(MainBase + offset, 0xAAAAAAAA);
+    }
+    const auto at = [&](u64 offset) { return game.Get<u32>(MainBase + offset); };
+    CheatProcessMetadata metadata{};
+    metadata.main_nso_extents = game.Main();
+    auto owned = std::make_unique<VmCallbacks>(game);
+    auto& callbacks = *owned;
+    DmntCheatVm vm{std::move(owned)};
+    vm.LoadProgram(list.cheats);
+    callbacks.keys = 0x40;
+    vm.Execute(metadata);
+    REQUIRE(at(0x200) == 0x22222222);
+    callbacks.keys = 0;
+
+    SECTION("the button cheat keeps its change") {
+        callbacks.changes.Release(a);
+        callbacks.Restore();
+        REQUIRE(at(0x100) == 0x11111111); // C makes the same change
+        REQUIRE(at(0x200) == 0x22222222);
+        REQUIRE(at(0x300) == 0x22222222);
+        callbacks.changes.Release(c);
+        callbacks.Restore();
+        REQUIRE(at(0x100) == 0xAAAAAAAA);
+    }
+    SECTION("the other cheat's value comes back") {
+        callbacks.changes.Release(b);
+        callbacks.Restore();
+        REQUIRE(at(0x200) == 0x11111111);
+        REQUIRE(at(0x300) == 0xAAAAAAAA);
+    }
+    SECTION("cheats read again under other ids") {
+        callbacks.changes.Renumber({{b, a}});
+        callbacks.Restore();
+        REQUIRE(at(0x100) == 0xAAAAAAAA);
+        REQUIRE(at(0x200) == 0x22222222);
+        callbacks.changes.Release(a);
+        callbacks.Restore();
+        REQUIRE(at(0x200) == 0xAAAAAAAA);
+        REQUIRE(at(0x300) == 0xAAAAAAAA);
+    }
 }

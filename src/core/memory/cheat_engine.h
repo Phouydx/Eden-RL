@@ -4,9 +4,9 @@
 #pragma once
 
 #include <array>
-#include <map>
 #include <vector>
 #include "common/common_types.h"
+#include "core/memory/cheat_code_changes.h"
 #include "core/memory/cheat_parser.h"
 #include "core/memory/dmnt_cheat_types.h"
 #include "core/memory/dmnt_cheat_vm.h"
@@ -28,6 +28,9 @@ public:
 
     void MemoryReadUnsafe(VAddr address, void* data, u64 size) override;
     void MemoryWriteUnsafe(VAddr address, const void* data, u64 size) override;
+    void SetRunningCheat(u32 cheat_id) override {
+        running_cheat = cheat_id;
+    }
     u64 HidKeysDown() override;
     void PauseProcess() override;
     void ResumeProcess() override;
@@ -35,10 +38,13 @@ public:
     void CommandLog(std::string_view data) override;
     [[nodiscard]] bool IsCommandLogEnabled() const override;
 
-    /// Puts back the game's code that cheats changed, so a cheat turned off stops working; the
-    /// cheats still on write theirs again on the same tick. Data (health, ammo) is never kept or
+    /// Puts back the game's code that the cheats turned off had changed, so they stop working.
+    /// What the cheats still on changed stays, also where they act only on a button. Data (health, ammo) is never kept or
     /// put back: the game owns it. On the cheat engine's tick, like every cheat write.
     void RestoreOriginalCode();
+    [[nodiscard]] CheatCodeChanges& CodeChanges() {
+        return changes;
+    }
 
 private:
     bool IsAddressInRange(VAddr address) const;
@@ -46,8 +52,8 @@ private:
     const CheatProcessMetadata& metadata;
     Core::System& system;
     Kernel::KProcess& process;
-    /// Each code byte a cheat changed, as it was before the first change (address -> byte)
-    std::map<VAddr, u8> original_code;
+    CheatCodeChanges changes;
+    u32 running_cheat{};
 };
 
 // Runs a CheatList against the process that loaded it. Not thread-safe: System serializes every
@@ -89,6 +95,7 @@ private:
     bool is_pending_reload{true};
     /// A cheat was turned off: put back the code cheats changed
     bool is_pending_restore{false};
+    [[nodiscard]] CheatCodeChanges& CodeChanges();
     std::vector<FrozenValue> frozen;
     u32 tick{};
     GameMemoryInfo memory_info;

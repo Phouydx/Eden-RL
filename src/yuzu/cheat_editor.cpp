@@ -939,7 +939,14 @@ void CheatEditor::SaveAsCheat() {
                            fmt::format("{:016X}", info.title_id) / CheatFolder / "cheats";
     std::error_code error;
     std::filesystem::create_directories(directory, error);
-    const auto path = directory / (Common::HexToString(info.build_id, true).substr(0, 16) + ".txt");
+    const auto file_path = [&](bool upper) {
+        return directory / (Common::HexToString(info.build_id, upper).substr(0, 16) + ".txt");
+    };
+    // Only one of the two spellings is loaded: a new file must not hide one that is there
+    const bool lower =
+        !std::filesystem::exists(file_path(true), error) &&
+        std::filesystem::exists(file_path(false), error);
+    const auto path = file_path(!lower);
     const QString file_name = QString::fromStdString(Common::FS::PathToUTF8String(path));
     std::string text;
     if (QFile file{file_name}; file.exists()) {

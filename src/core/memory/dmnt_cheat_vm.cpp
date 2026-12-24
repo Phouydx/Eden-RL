@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <memory>
+
 #include "common/assert.h"
 #include "common/scope_exit.h"
 #include "core/memory/dmnt_cheat_types.h"
@@ -713,6 +716,7 @@ void DmntCheatVm::ResetState() {
 
 bool DmntCheatVm::LoadProgram(const std::vector<CheatEntry>& entries) {
     program.clear();
+    parts.clear();
 
     std::size_t program_size{};
     for (const auto& entry : entries) {
@@ -726,6 +730,7 @@ bool DmntCheatVm::LoadProgram(const std::vector<CheatEntry>& entries) {
         if (entry.enabled || entry.is_master) {
             program.insert(program.end(), entry.definition.opcodes.begin(),
                            entry.definition.opcodes.end());
+            parts.push_back({program.size(), entry.cheat_id});
         }
     }
 
@@ -751,7 +756,16 @@ void DmntCheatVm::Execute(const CheatProcessMetadata& metadata) {
     ResetState();
 
     // Loop until program finishes.
-    while (DecodeNextOpcode(cur_opcode)) {
+    const ProgramPart* running = nullptr;
+    std::size_t opcode_begin = instruction_ptr;
+    for (; DecodeNextOpcode(cur_opcode); opcode_begin = instruction_ptr) {
+        const auto part = std::upper_bound(
+            parts.begin(), parts.end(), opcode_begin,
+            [](std::size_t at, const ProgramPart& entry) { return at < entry.end; });
+        if (part != parts.end() && std::to_address(part) != running) {
+            running = std::to_address(part);
+            callbacks->SetRunningCheat(part->cheat_id);
+        }
         if (command_log_enabled) {
             callbacks->CommandLog(
                 fmt::format("Instruction Ptr: {:04X}", static_cast<u32>(instruction_ptr)));

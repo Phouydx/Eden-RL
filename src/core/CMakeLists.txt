@@ -1153,6 +1153,7 @@ add_library(core STATIC
     loader/xci.h
     memory.cpp
     memory.h
+    memory/cheat_code_changes.h
     memory/cheat_engine.cpp
     memory/cheat_engine.h
     memory/cheat_parser.cpp

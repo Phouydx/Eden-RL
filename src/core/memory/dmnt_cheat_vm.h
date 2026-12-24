@@ -274,6 +274,9 @@ public:
         virtual void MemoryReadUnsafe(VAddr address, void* data, u64 size) = 0;
         virtual void MemoryWriteUnsafe(VAddr address, const void* data, u64 size) = 0;
 
+        /// The opcodes that follow belong to this cheat (its cheat_id)
+        virtual void SetRunningCheat([[maybe_unused]] u32 cheat_id) {}
+
         virtual u64 HidKeysDown() = 0;
 
         virtual void PauseProcess() = 0;
@@ -311,6 +314,12 @@ private:
     std::size_t condition_depth = 0;
     bool decode_success = false;
     std::vector<u32> program;
+    struct ProgramPart {
+        std::size_t end{};
+        u32 cheat_id{};
+    };
+    /// Which cheat each stretch of the program is from
+    std::vector<ProgramPart> parts;
     std::array<u64, NumRegisters> registers{};
     std::array<u64, NumRegisters> saved_values{};
     std::array<u64, NumStaticRegisters> static_registers{};
