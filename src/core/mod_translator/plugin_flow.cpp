@@ -1205,7 +1205,7 @@ private:
                 AddStepEffect(pc, note, *before, *added, times);
             } else if (added->t == 0) {
                 const s64 step = Mul64(times, added->o);
-                if (step != 0)
+                if (step != 0 && before->o < AddressLimit && Add64(before->o, step) < AddressLimit)
                     found->steps.insert({pc, note.slot, note.own, before->o, step,
                                          note.own ? Origin{} : Unpack(added->p)});
             } else if (before->o == 0) {
