@@ -1691,6 +1691,7 @@ void MainWindow::RefreshRuntimeCheats() {
                                                                 std::move(cheats), changed);
     }
     ui->menu_Cheats->menuAction()->setVisible(runtime_cheat_menu != nullptr);
+    QtCommon::system->HoldCheats(false);
 }
 
 void MainWindow::ClearRuntimeCheats() {
@@ -2045,6 +2046,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
         return false;
 
     /** Exec */
+    // Until the remembered states are set, in RefreshRuntimeCheats
+    QtCommon::system->HoldCheats(true);
     const Core::SystemResultStatus result{
         QtCommon::system->Load(*render_window, filename.toStdString(), params)};
 

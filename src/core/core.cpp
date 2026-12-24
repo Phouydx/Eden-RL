@@ -479,12 +479,13 @@ struct System::Impl {
     // Outlive applet owners so process finalization can always unregister its engine.
     std::mutex cheat_engines_mutex;
     std::unordered_map<const Kernel::KProcess*, std::unique_ptr<Memory::CheatEngine>> cheat_engines;
+    bool cheats_held{};
     // Scheduled while any engine is registered.
     std::shared_ptr<Timing::EventType> cheat_engines_event{Timing::CreateEvent(
         "CheatEngine::FrameCallback",
         [this](s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
             std::scoped_lock lock{cheat_engines_mutex};
-            if (auto* const engine = FindApplicationCheatEngine()) {
+            if (auto* const engine = FindApplicationCheatEngine(); engine && !cheats_held) {
                 engine->Execute();
             }
             return std::nullopt;
@@ -825,6 +826,11 @@ bool System::SetCheatEnabled(u32 id, bool enabled) {
     std::scoped_lock lock{impl->cheat_engines_mutex};
     auto* const engine = impl->FindApplicationCheatEngine();
     return engine != nullptr && engine->SetCheatEnabled(id, enabled);
+}
+
+void System::HoldCheats(bool hold) {
+    std::scoped_lock lock{impl->cheat_engines_mutex};
+    impl->cheats_held = hold;
 }
 
 bool System::ReloadCheats() {

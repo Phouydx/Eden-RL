@@ -739,7 +739,7 @@ struct Memory::Impl {
             // slot in the arrays below
             Common::ScratchBuffer<u32> scratch;
             gpu_device_memory->ApplyOpOnPointer(p, scratch, [&](DAddr address) {
-                system.GPU().OnCPURead(address, size);
+                static_cast<void>(system.GPU().OnCPURead(address, size));
             });
             return;
         }

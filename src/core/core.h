@@ -350,6 +350,8 @@ public:
     [[nodiscard]] std::vector<Memory::RuntimeCheatInfo> GetRuntimeCheats() const;
     /// Toggles a cheat, or every regular cheat in a submenu or in the whole menu (CHEAT_MENU_ROOT)
     bool SetCheatEnabled(u32 id, bool enabled);
+    /// While held, no cheat runs: for a frontend that has states to set before the first one does
+    void HoldCheats(bool hold);
     /// Reads the application's cheat files again; cheats that were there keep their state
     bool ReloadCheats();
 

@@ -181,7 +181,7 @@ Cheats are enabled by default, but can be disabled so they don’t affect gamepl
 
 ### EdiZon Submenus and Zing Outline Groups
 
-Cheat files can group their entries with EdiZon Overlay sections or Zing outlines. Groups appear as submenus in the **Cheats** menu and as collapsible rows on Android. Checking a group toggles every cheat inside it.
+Cheat files can group their entries with EdiZon Overlay sections or Zing outlines. Groups appear as submenus in the **Cheats** menu. Checking a group toggles every cheat inside it.
 
 * [EdiZon Overlay submenus](https://github.com/proferabg/EdiZon-Overlay/blob/main/README.md#how-to-use-submenus) wrap a group of cheats in matching section markers:
     ```text

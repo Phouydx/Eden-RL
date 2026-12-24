@@ -51,6 +51,14 @@ u64 NextSession() {
     return next++;
 }
 
+/// Memory the game can't change itself, such as its constants
+bool IsReadOnly(const Kernel::KProcess& process, VAddr address) {
+    Kernel::KMemoryInfo info{};
+    Kernel::Svc::PageInfo page_info{};
+    return process.GetPageTable().QueryInfo(&info, &page_info, address) == ResultSuccess &&
+           !True(info.GetPermission() & Kernel::KMemoryPermission::UserWrite);
+}
+
 bool IsExecutable(const Kernel::KProcess& process, VAddr address) {
     Kernel::KMemoryInfo info{};
     Kernel::Svc::PageInfo page_info{};
@@ -106,9 +114,10 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
         return;
     }
     const bool code = IsExecutable(process, address) || IsExecutable(process, address + size - 1);
-    // A change to code is kept as it was first, to put it back when the cheat is turned off
+    // Code and constants are kept as they were first, to put them back when the cheat is turned
+    // off: the game never writes them again itself
     // (cheat writes are 1 to 8 bytes, so the bytes read above are the originals)
-    if (code && have_current) {
+    if (have_current && (code || IsReadOnly(process, address))) {
         for (u64 i = 0; i < size; ++i) {
             original_code.try_emplace(address + i, current[i]);
         }
