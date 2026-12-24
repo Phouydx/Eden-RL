@@ -16,6 +16,7 @@ add_executable(tests
     common/scratch_buffer.cpp
     common/undefined_fix.cpp
     common/unique_function.cpp
+    core/cheat_engine.cpp
     core/core_timing.cpp
     core/memory_editor.cpp
     core/internal_network/network.cpp

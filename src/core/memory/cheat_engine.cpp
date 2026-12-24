@@ -151,6 +151,10 @@ void StandardVmCallbacks::RestoreOriginalCode() {
 }
 
 u64 StandardVmCallbacks::HidKeysDown() {
+    // (The services come up after the process)
+    if (!system.IsPoweredOn()) {
+        return 0;
+    }
     const auto hid = system.ServiceManager().GetService<Service::HID::IHidServer>("hid");
     if (hid == nullptr) {
         LOG_WARNING(CheatEngine, "Attempted to read input state, but hid is not initialized!");
