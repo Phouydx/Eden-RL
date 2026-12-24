@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -17,6 +18,7 @@ using Bytes = std::vector<std::uint8_t>;
 
 constexpr const char* ManifestName = "eden_rl_merge.txt";
 constexpr const char* ManifestHeader = "eden-rl-merge 1";
+constexpr const char* UnfinishedText = "unfinished merge\n";
 constexpr const char* OffName = "off.txt";
 constexpr const char* PatchName = "eden_rl_merged.pchtxt";
 constexpr std::size_t MaxPlugins = 9; // TKMM's own limit
@@ -117,6 +119,15 @@ void CheckFolders(const MergeRequest& request) {
         throw Failure{"The output folder holds other files"};
 }
 
+// Removes a folder left by an earlier merge, but never one that holds something else.
+void RemoveOwn(const fs::path& folder) {
+    if (!fs::exists(fs::symlink_status(folder)))
+        return;
+    if (!fs::is_directory(folder) || (!fs::is_empty(folder) && !fs::exists(folder / ManifestName)))
+        throw Failure{Utf8(folder) + " is in the way. Move or rename it, then try again"};
+    fs::remove_all(folder);
+}
+
 // One mod of the active profile, with every part of it that takes part in the merge.
 struct ActiveMod {
     std::size_t index{};
@@ -205,15 +216,19 @@ public:
         }
 
         const auto staging = Sibling(".new");
-        fs::remove_all(staging);
+        RemoveOwn(staging);
+        RemoveOwn(Sibling(".old"));
         try {
+            fs::create_directories(staging);
+            // Marks the folder as ours from the start, in case the merge is interrupted.
+            WriteFile(staging / ManifestName, UnfinishedText, std::strlen(UnfinishedText));
             CopyFiles(staging);
             WriteCode(staging);
             // TKMM may have started a new merge while the files were being copied.
             if (Fingerprint(request.tkmm_merge, ListFiles(request.tkmm_merge)) != fingerprint)
                 throw Failure{"TKMM's merge changed while it was being read. Try again"};
-            const auto manifest = std::string{ManifestHeader} + "\n" + target + "\n" +
-                                  fingerprint + "\n" + Utf8(request.tkmm_merge) + "\n";
+            const auto manifest = std::string{ManifestHeader} + "\n" + target + "\n" + fingerprint +
+                                  "\n" + Utf8(request.tkmm_merge) + "\n";
             WriteFile(staging / ManifestName, manifest.data(), manifest.size());
             Replace(staging);
         } catch (...) {
@@ -268,10 +283,11 @@ private:
         steps = library.MergeOrder(request.profile);
         mods.reserve(steps.size()); // pointers to entries are kept
         for (const auto& step : steps) {
-            // The steps of one mod are next to each other.
-            if (mods.empty() || mods.back().index != step.mod) {
+            auto mod = std::ranges::find(mods, step.mod, &ActiveMod::index);
+            if (mod == mods.end()) {
                 mods.push_back({step.mod, nullptr, false, {}, {}});
-                mods.back().report.name = library.mods[step.mod].name;
+                mod = std::prev(mods.end());
+                mod->report.name = library.mods[step.mod].name;
             }
             for (const auto& name : step.content->plugins) {
                 auto data = ReadFile(request.tkmm_contents / FromUtf8(step.content->folder) /
@@ -279,7 +295,7 @@ private:
                 if (!data)
                     throw Failure{"TKMM's copy of " + library.mods[step.mod].name +
                                   " is incomplete"};
-                mods.back().plugins.push_back(std::move(*data));
+                mod->plugins.push_back(std::move(*data));
             }
         }
         for (std::size_t i = 0; i < library.mods.size(); ++i)
@@ -322,8 +338,8 @@ private:
         }
         std::size_t next = 0;
         for (auto& slot : slots) {
-            const bool known = std::ranges::any_of(
-                expected, [&](const Bytes* p) { return *p == slot.data; });
+            const bool known =
+                std::ranges::any_of(expected, [&](const Bytes* p) { return *p == slot.data; });
             if (known) {
                 if (next >= expected.size() || *expected[next] != slot.data)
                     throw stale;
@@ -476,7 +492,8 @@ private:
                                                std::ranges::any_of(step.content->patches,
                                                                    is_target);
                                     }) ||
-                std::ranges::any_of(Dropped(mod), [&](const CodePatch* p) { return is_target(*p); });
+                std::ranges::any_of(Dropped(mod),
+                                    [&](const CodePatch* p) { return is_target(*p); });
             for (std::size_t i = 0; i < steps.size(); ++i) {
                 if (steps[i].mod != mod.index)
                     continue;
@@ -517,8 +534,8 @@ private:
         }
         for (const auto& [low, high] : clashes)
             result.notes.push_back(request.library->mods[high].name + " and " +
-                                   request.library->mods[low].name +
-                                   " change the same code. " + request.library->mods[high].name +
+                                   request.library->mods[low].name + " change the same code. " +
+                                   request.library->mods[high].name +
                                    " wins because it is higher in the load order");
     }
 
@@ -526,13 +543,14 @@ private:
         std::uintmax_t total = 0;
         for (const auto& file : files)
             total += fs::file_size(request.tkmm_merge / file);
-        fs::create_directories(staging);
         if (fs::space(staging).available < total)
             throw Failure{"There is not enough free space for the new merge"};
         for (std::size_t i = 0; i < files.size(); ++i) {
             if (request.progress && !request.progress(i, files.size()))
                 throw Failure{"Cancelled"};
             const auto to = staging / files[i];
+            if (Lower(Utf8(files[i])) == ManifestName)
+                continue;
             fs::create_directories(to.parent_path());
             fs::copy_file(request.tkmm_merge / files[i], to);
             // Copies inherit a read-only flag, which would stop the next merge replacing them.
@@ -564,7 +582,6 @@ private:
 
     void Replace(const fs::path& staging) {
         const auto old = Sibling(".old");
-        fs::remove_all(old);
         const bool had_output = fs::exists(request.output);
         if (had_output)
             fs::rename(request.output, old);

@@ -46,14 +46,30 @@ std::string Unescape(std::string_view in) {
             continue;
         }
         switch (in[++i]) {
-        case 'a': out += '\a'; break;
-        case 'b': out += '\b'; break;
-        case 'f': out += '\f'; break;
-        case 'n': out += '\n'; break;
-        case 'r': out += '\r'; break;
-        case 't': out += '\t'; break;
-        case 'v': out += '\v'; break;
-        default: out += in[i]; break;
+        case 'a':
+            out += '\a';
+            break;
+        case 'b':
+            out += '\b';
+            break;
+        case 'f':
+            out += '\f';
+            break;
+        case 'n':
+            out += '\n';
+            break;
+        case 'r':
+            out += '\r';
+            break;
+        case 't':
+            out += '\t';
+            break;
+        case 'v':
+            out += '\v';
+            break;
+        default:
+            out += in[i];
+            break;
         }
     }
     return out;
@@ -178,8 +194,8 @@ std::optional<CodePatch> ReadPchtxt(std::string_view text) {
                 value.assign(string.begin(), string.end());
             } else {
                 const auto stop = line.find_first_of(" /\t", 9);
-                const auto parsed = ParseHexBytes(
-                    line.substr(9, stop == std::string_view::npos ? stop : stop - 9));
+                const auto parsed =
+                    ParseHexBytes(line.substr(9, stop == std::string_view::npos ? stop : stop - 9));
                 if (!parsed)
                     return std::nullopt;
                 value = *parsed;

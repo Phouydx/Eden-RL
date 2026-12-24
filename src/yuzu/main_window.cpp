@@ -116,7 +116,6 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 
 // Common //
 #include "common/fs/fs.h"
-#include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/memory_detect.h"
 #include "common/scm_rev.h"
@@ -2804,8 +2803,9 @@ void MainWindow::OnGameListTranslateMods(u64 program_id, const std::string& game
     const FileSys::PatchManager patches{program_id, QtCommon::system->GetFileSystemController(),
                                         content};
     const auto exefs = base != nullptr ? patches.UpdateExeFS(base->GetExeFS()) : nullptr;
-    const auto build_id = FileSys::PatchManager::ReadGameBuildID(exefs);
-    if (!build_id) {
+    const auto main = exefs != nullptr ? exefs->GetFile("main") : nullptr;
+    auto game = main != nullptr ? ModTranslator::NsoImage::Read(main->ReadAllBytes()) : std::nullopt;
+    if (!game) {
         QMessageBox::warning(this, tr("Mod Translator"),
                              tr("The version of this game could not be read."));
         return;
@@ -2816,7 +2816,7 @@ void MainWindow::OnGameListTranslateMods(u64 program_id, const std::string& game
                                 Common::FS::GetEdenPath(Common::FS::EdenPath::SDMCDir),
                                 Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir)},
                                fmt::format("{:016X}", program_id),
-                               Common::HexToString(*build_id),
+                               std::make_shared<const ModTranslator::NsoImage>(std::move(*game)),
                                [](const QString& zip) { return QtCommon::Mod::ExtractMod(zip); }};
     dialog.exec();
 }

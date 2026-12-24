@@ -61,9 +61,9 @@ bool HoldsMods(const fs::path& folder) {
 } // Anonymous namespace
 
 ModTranslatorDialog::ModTranslatorDialog(QWidget* parent, Paths paths_, std::string title_id_,
-                                         std::string build_id_, Unzip unzip_)
+                                         std::shared_ptr<const NsoImage> game_, Unzip unzip_)
     : QDialog{parent}, paths{std::move(paths_)}, title_id{std::move(title_id_)},
-      build_id{std::move(build_id_)}, unzip{std::move(unzip_)} {
+      game{std::move(game_)}, build_id{game->build_id}, unzip{std::move(unzip_)} {
     setWindowTitle(tr("Mod Translator"));
     resize(820, 620);
 
@@ -295,9 +295,9 @@ void ModTranslatorDialog::Start(bool check_only) {
         return;
     }
     if (!profile_name.isEmpty() && profile_name != profile_box->currentText()) {
-        QMessageBox::information(this, windowTitle(),
-                                 tr("The profile %1 no longer exists in TKMM. Pick one again.")
-                                     .arg(profile_name));
+        QMessageBox::information(
+            this, windowTitle(),
+            tr("The profile %1 no longer exists in TKMM. Pick one again.").arg(profile_name));
         return;
     }
     SaveFolders();
@@ -310,28 +310,28 @@ void ModTranslatorDialog::Start(bool check_only) {
     };
     auto shared = std::make_shared<Shared>();
     const auto profile = static_cast<std::size_t>(profile_box->currentIndex());
-    const auto output = GameFolder() / (slot->empty() ? fs::path{title_id}
-                                                      : ToPath(QString::fromStdString(*slot)));
+    const auto output =
+        GameFolder() / (slot->empty() ? fs::path{title_id} : ToPath(QString::fromStdString(*slot)));
 
-    auto* thread = QThread::create([=, mods = ModsFolder(), maps = GetMapsFolder(paths.eden),
-                                    build = build_id] {
-        const auto translator = MakeTranslator(maps, build);
-        MergeRequest request;
-        request.tkmm_merge = merge;
-        request.tkmm_contents = library_folder / "contents";
-        request.library = &**library;
-        request.profile = profile;
-        request.sources = ScanMods(mods);
-        request.translator = &translator;
-        request.output = output;
-        request.check_only = check_only;
-        request.progress = [shared](std::size_t done, std::size_t total) {
-            shared->done = done;
-            shared->total = total;
-            return !shared->cancelled;
-        };
-        shared->result = BuildMerge(request);
-    });
+    auto* thread =
+        QThread::create([=, mods = ModsFolder(), maps = GetMapsFolder(paths.eden), program = game] {
+            const auto translator = MakeTranslator(maps, program);
+            MergeRequest request;
+            request.tkmm_merge = merge;
+            request.tkmm_contents = library_folder / "contents";
+            request.library = &**library;
+            request.profile = profile;
+            request.sources = ScanMods(mods);
+            request.translator = &translator;
+            request.output = output;
+            request.check_only = check_only;
+            request.progress = [shared](std::size_t done, std::size_t total) {
+                shared->done = done;
+                shared->total = total;
+                return !shared->cancelled;
+            };
+            shared->result = BuildMerge(request);
+        });
     thread->setParent(this);
 
     QProgressDialog progress{check_only ? tr("Checking mods...") : tr("Creating the merge..."),

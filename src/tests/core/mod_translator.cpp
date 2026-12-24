@@ -44,6 +44,11 @@ AddressMap TestMap() {
              {0x8000, 0x8100, 0x40, Kind::Data}}};
 }
 
+// A game that is all nops.
+std::optional<std::uint32_t> Nops(std::uint32_t address) {
+    return address < 0x50000 ? std::optional{0xD503201Fu} : std::nullopt;
+}
+
 Bytes Raw(std::initializer_list<int> values) {
     Bytes out;
     for (const int value : values)
@@ -58,7 +63,8 @@ Bytes Plugin(std::uint8_t seed) {
 }
 
 struct FakeContent {
-    std::vector<std::pair<std::string, std::vector<std::pair<std::uint32_t, std::uint32_t>>>> patches;
+    std::vector<std::pair<std::string, std::vector<std::pair<std::uint32_t, std::uint32_t>>>>
+        patches;
     std::vector<Bytes> plugins;
 };
 
@@ -82,6 +88,7 @@ struct Setup {
                ("eden_rl_mod_translator_" + std::to_string(std::random_device{}()) + "_" +
                 std::to_string(counter++));
         translator.target_build = New;
+        translator.game = Nops;
         translator.maps.push_back(TestMap());
         translator.version_name = [](const std::string& build) {
             return build == NormalizeBuildId(Old)   ? std::string{"1.2.1"}
@@ -228,8 +235,8 @@ struct Setup {
     }
 
     MergeRequest Request() const {
-        return {root / "merged",  root / "tkmm/contents", &library, 0, sources, &translator,
-                root / "eden_rl", {}};
+        return {root / "merged", root / "tkmm/contents", &library, 0, sources,
+                &translator,     root / "eden_rl",       {}};
     }
 
     MergeResult Build() const {
@@ -256,9 +263,9 @@ struct Setup {
 } // Anonymous namespace
 
 TEST_CASE("ModTranslator: IPS files", "[mod_translator]") {
-    const auto ips = ReadIps(Raw({'P', 'A', 'T', 'C', 'H', 0, 1, 4, 0, 2, 0xAA, 0xBB, // normal
-                                  0, 1, 8, 0, 0, 0, 3, 0xCC,                          // repeated
-                                  0, 0, 0xFF, 0, 2, 1, 2,                             // header edge
+    const auto ips = ReadIps(Raw({'P', 'A', 'T',  'C', 'H', 0, 1, 4,    0, 2, 0xAA, 0xBB, // normal
+                                  0,   1,   8,    0,   0,   0, 3, 0xCC, // repeated
+                                  0,   0,   0xFF, 0,   2,   1, 2,       // header edge
                                   'E', 'O', 'F'}),
                              New);
     REQUIRE(ips);
@@ -298,12 +305,12 @@ TEST_CASE("ModTranslator: IPSwitch text files", "[mod_translator]") {
 
 TEST_CASE("ModTranslator: patches move to the other version", "[mod_translator]") {
     CodePatch patch{Old, {}};
-    Word(patch, 0x1000, 0xD503201F);              // nop
-    Word(patch, 0x1004, 0x94000000 | 0x3FF);      // bl 0x2000
-    Word(patch, 0x2000, 0x14000000 | 0x3FFFC04);  // b 0x1010
-    Word(patch, 0x1008, 0x34000000 | 2u << 5);    // cbz w0, 0x1010
-    Word(patch, 0x8000, 0x12345678);              // data
-    const auto result = TranslatePatch(patch, TestMap());
+    Word(patch, 0x1000, 0xD503201F);             // nop
+    Word(patch, 0x1004, 0x94000000 | 0x3FF);     // bl 0x2000
+    Word(patch, 0x2000, 0x14000000 | 0x3FFFC04); // b 0x1010
+    Word(patch, 0x1008, 0x34000000 | 2u << 5);   // cbz w0, 0x1010
+    Word(patch, 0x8000, 0x12345678);             // data
+    const auto result = TranslatePatch(patch, TestMap(), Nops);
     REQUIRE(result.Ok());
     CHECK(result.patch.build_id == NormalizeBuildId(New));
     CHECK(result.patch.bytes.size() == patch.bytes.size());
@@ -318,20 +325,116 @@ TEST_CASE("ModTranslator: patches that can't move are refused", "[mod_translator
     const auto refused = [](std::uint32_t address, std::uint32_t op) {
         CodePatch patch{Old, {}};
         Word(patch, address, op);
-        return !TranslatePatch(patch, TestMap()).Ok();
+        return !TranslatePatch(patch, TestMap(), Nops).Ok();
     };
-    CHECK(refused(0x5000, 0xD503201F));                      // unknown address
-    CHECK(refused(0x10FE, 0xD503201F));                      // runs over the edge of a match
-    CHECK(refused(0x1000, 0x94000000 | 0x1000));             // calls an unknown address
-    CHECK(refused(0x1000, 0x90000000));                      // adrp
-    CHECK(refused(0x1000, 0x10000000));                      // adr
-    CHECK(refused(0x1000, 0x36000000 | 0x800 << 5));         // tbz to 0x3000, now too far
-    CHECK_FALSE(refused(0x1000, 0x34000000 | 0x800u << 5));  // cbz reaches it
+    CHECK(refused(0x5000, 0xD503201F));                     // unknown address
+    CHECK(refused(0x10FE, 0xD503201F));                     // runs over the edge of a match
+    CHECK(refused(0x1000, 0x94000000 | 0x1000));            // calls an unknown address
+    CHECK(refused(0x1000, 0x90000000));                     // adrp
+    CHECK(refused(0x1000, 0x10000000 | 0x4000 << 5));       // adr to an unknown address
+    CHECK_FALSE(refused(0x1000, 0x10000000));               // adr to itself
+    CHECK(refused(0x1000, 0x36000000 | 0x800 << 5));        // tbz to 0x3000, now too far
+    CHECK_FALSE(refused(0x1000, 0x34000000 | 0x800u << 5)); // cbz reaches it
 
     CodePatch half{Old, {{0x1000, 1}, {0x1001, 2}}};
-    CHECK_FALSE(TranslatePatch(half, TestMap()).Ok());
+    CHECK_FALSE(TranslatePatch(half, TestMap(), Nops).Ok());
     CodePatch other{New, {}};
-    CHECK_FALSE(TranslatePatch(other, TestMap()).Ok());
+    CHECK_FALSE(TranslatePatch(other, TestMap(), Nops).Ok());
+}
+
+TEST_CASE("ModTranslator: addresses built in two parts", "[mod_translator]") {
+    // The data at 0x8000 moves to 0x8100, and code at 0x3000 to 0x40000.
+    const auto translate = [](std::vector<std::uint32_t> ops) {
+        CodePatch patch{Old, {}};
+        for (std::size_t i = 0; i < ops.size(); ++i)
+            Word(patch, static_cast<std::uint32_t>(0x1000 + i * 4), ops[i]);
+        return TranslatePatch(patch, TestMap(), Nops);
+    };
+    const std::uint32_t adrp = 0x90000000 | 3u << 29 | 1u << 5; // adrp x0, 0x8000 from 0x1000
+    const std::uint32_t ret = 0xD65F03C0;
+
+    auto result = translate({adrp, 0x91000000 | 0x20 << 10, ret}); // add x0, x0, #0x20
+    REQUIRE(result.Ok());
+    CHECK(Word(result.patch, 0x1800) == adrp);
+    CHECK(Word(result.patch, 0x1804) == (0x91000000 | 0x120 << 10));
+
+    result = translate({adrp, 0xF9400000 | 4 << 10}); // ldr x0, [x0, #0x20]
+    REQUIRE(result.Ok());
+    CHECK(Word(result.patch, 0x1804) == (0xF9400000 | 0x24 << 10));
+
+    // str w1, [x0, #0x10]; ldrb w2, [x0, #0x3]; mov x0, x1
+    result = translate({adrp, 0xB9000001 | 4 << 10, 0x39400002 | 3 << 10, 0xAA0103E0});
+    REQUIRE(result.Ok());
+    CHECK(Word(result.patch, 0x1804) == (0xB9000001 | 0x44 << 10));
+    CHECK(Word(result.patch, 0x1808) == (0x39400002 | 0x103 << 10));
+
+    const std::uint32_t code = 0x90000000 | 2u << 29; // adrp x0, 0x3000
+    result = translate({code, 0x91000000 | 8 << 10});
+    REQUIRE(result.Ok());
+    CHECK(Word(result.patch, 0x1800) == (0x90000000 | 3u << 29 | 15u << 5)); // 0x40000
+    CHECK(Word(result.patch, 0x1804) == (0x91000000 | 8 << 10));
+
+    CHECK_FALSE(translate({adrp, ret}).Ok());                       // the page alone
+    CHECK_FALSE(translate({adrp, 0xF9400001 | 4 << 10}).Ok());      // x0 lives on
+    CHECK_FALSE(translate({adrp, 0xF9400001 | 4 << 10, ret}).Ok()); // and is returned
+    CHECK_FALSE(translate({adrp, 0xF9400001 | 4 << 10, 0x14000001}).Ok());
+    CHECK_FALSE(translate({adrp, 0xB4000040, 0x91000000}).Ok());                // cbz between
+    CHECK_FALSE(translate({adrp, 0xF9000000 | 4 << 10, 0xAA0103E0}).Ok());      // str x0, [x0]
+    CHECK_FALSE(translate({adrp, 0x91000000 | 0x800 << 10}).Ok());              // unknown data
+    CHECK_FALSE(translate({adrp, 0xF9400001 | 4 << 10, 0xF2800020, ret}).Ok()); // movk x0
+}
+
+TEST_CASE("ModTranslator: half of the game's own address is not a number", "[mod_translator]") {
+    std::map<std::uint32_t, std::uint32_t> code;
+    const GameCode game = [&](std::uint32_t address) {
+        const auto it = code.find(address);
+        return it != code.end() ? std::optional{it->second} : Nops(address);
+    };
+    const auto ok = [&](std::uint32_t op) {
+        CodePatch patch{Old, {}};
+        Word(patch, 0x1040, op);
+        return TranslatePatch(patch, TestMap(), game).Ok();
+    };
+    const std::uint32_t add = 0x91000000 | 0x20 << 10 | 9u << 5 | 8; // add x8, x9, #0x20
+    const std::uint32_t ldr = 0xF9400000 | 4 << 10 | 9u << 5 | 8;    // ldr x8, [x9, #0x20]
+    const std::uint32_t adrp = 0x90000009;
+    CHECK(ok(add));
+    code[0x1830] = adrp;
+    CHECK_FALSE(ok(add));
+    CHECK_FALSE(ok(ldr));
+    CHECK_FALSE(ok(0xB9000000 | 9u << 5)); // str w0, [x9]
+    CHECK(ok(0x91000000 | 10u << 5));      // add x0, x10, #0
+    CHECK(ok(0x910083E8));                 // add x8, sp, #0x20
+    CHECK_FALSE(TranslatePatch({Old, {{0x1040, 8}, {0x1041, 0x81}, {0x1042, 0}, {0x1043, 0x91}}},
+                               TestMap(), {})
+                    .Ok());
+
+    for (const std::uint32_t whole : {0x91000529u,    // add x9, x9, #1
+                                      0xF9400009u,    // ldr x9, [x0]
+                                      0xAA0003E9u,    // mov x9, x0
+                                      0x94000001u}) { // bl
+        code[0x1834] = whole;
+        CHECK(ok(ldr));
+    }
+    for (const std::uint32_t kept : {0xF2800029u,    // movk x9, #1
+                                     0xF9000009u,    // str x9, [x0]
+                                     0xFA400929u}) { // ccmp with 9 as its flags
+        code[0x1834] = kept;
+        CHECK_FALSE(ok(ldr));
+    }
+
+    // The code before never runs on to the patch, but a branch can jump past it.
+    code[0x1834] = 0xD65F03C0; // ret
+    CHECK(ok(ldr));
+    code[0x1830] = 0xD503201F;
+    code[0x4000] = adrp;
+    code[0x4004] = 0x14000000 | (((0x1838 - 0x4004) / 4) & 0x3FFFFFF); // b 0x1838
+    CHECK_FALSE(ok(ldr));
+    code[0x4004] = 0xB4000000 | ((((0x1838 - 0x4004) / 4) & 0x7FFFF) << 5); // cbz x0, 0x1838
+    CHECK_FALSE(ok(ldr));
+    code[0x4000] = 0xD503201F;
+    code[0x3000] = 0xD65F03C0;
+    CHECK(ok(ldr));
 }
 
 TEST_CASE("ModTranslator: address map files", "[mod_translator]") {
@@ -346,9 +449,8 @@ TEST_CASE("ModTranslator: address map files", "[mod_translator]") {
     CHECK(map->Find(0x20FD, 4) == nullptr);
     CHECK(map->Find(0xFFF, 1) == nullptr);
 
-    for (const std::string body :
-         {"c 1000 2000 100\nc 10ff 9000 4\n", "x 1 2 3\n", "c 1000 2000\n", "c 1000 2000 0\n",
-          "c ffffffff 0 2\n"}) {
+    for (const std::string body : {"c 1000 2000 100\nc 10ff 9000 4\n", "x 1 2 3\n", "c 1000 2000\n",
+                                   "c 1000 2000 0\n", "c ffffffff 0 2\n"}) {
         const auto text = "eden-rl-address-map 1\naa bb\n" + body;
         Setup::Write(path, {text.begin(), text.end()});
         CHECK_FALSE(AddressMap::Load(path));
@@ -428,9 +530,9 @@ TEST_CASE("ModTranslator: converted plugins keep their place", "[mod_translator]
 TEST_CASE("ModTranslator: patches TKMM dropped come from the original mod", "[mod_translator]") {
     // TKMM keeps the first change only, because the second is 8 bytes long.
     Setup setup{{{"Long", {{{Old, {{0x1000, 0x11111111}}}}, {}}}, {"Classic", {}}}};
-    const Bytes long_ips = Raw({'I', 'P', 'S', '3', '2', 0, 0, 0x11, 0, 0, 4, 0x11, 0x11, 0x11,
-                                0x11, 0, 0, 0x11, 8, 0, 8, 1, 1, 1, 1, 2, 2, 2, 2, 'E', 'E', 'O',
-                                'F'});
+    const Bytes long_ips =
+        Raw({'I',  'P', 'S', '3', '2', 0, 0, 0x11, 0, 0, 4, 0x11, 0x11, 0x11, 0x11, 0,  0,
+             0x11, 8,   0,   8,   1,   1, 1, 1,    2, 2, 2, 2,    'E',  'E',  'O',  'F'});
     Setup::Write(setup.root / "mods/Long/exefs" / (Old + ".ips"), long_ips);
     // TKMM ignores old-style .ips files.
     Setup::Write(setup.root / "mods/Classic/exefs" / (Old + ".ips"),
@@ -592,7 +694,8 @@ TEST_CASE("ModTranslator: a shared plugin does not mix up two mods", "[mod_trans
     other.enabled = false;
     Setup setup{{{"Active", {{}, {Plugin(1)}}}, other}};
     Setup::Write(setup.root / "mods/Other/exefs/subsdk1", Plugin(1));
-    const std::string text = "@nsobid-" + New + "\n@flag offset_shift 0x100\n@enabled\n"
+    const std::string text = "@nsobid-" + New +
+                             "\n@flag offset_shift 0x100\n@enabled\n"
                              "00001900 07000000\n";
     Setup::Write(setup.root / "mods/Other/exefs/a.pchtxt", {text.begin(), text.end()});
     setup.sources = ScanMods(setup.root / "mods");
@@ -666,18 +769,106 @@ TEST_CASE("ModTranslator: only merges in folders Eden loads are replaced", "[mod
     CHECK_FALSE(FindSlot(setup.root / "merged", sd, load, title));
 }
 
+// A small program: 8 bytes of code, 4 of constants, 4 of data.
+Bytes Program(const std::string& build) {
+    Bytes file(0x100);
+    std::copy_n("NSO0", 4, file.begin());
+    const auto put = [&](std::size_t at, std::uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i)
+            file[at + i] = static_cast<std::uint8_t>(value >> (8 * i));
+    };
+    const std::uint32_t sizes[]{8, 4, 4};
+    std::uint32_t offset = 0x100;
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        put(0x10 + i * 0x10, offset);
+        put(0x14 + i * 0x10, i * 0x1000);
+        put(0x18 + i * 0x10, sizes[i]);
+        offset += sizes[i];
+    }
+    put(0x3C, 0x500);
+    for (std::size_t i = 0; i < build.size() / 2; ++i)
+        file[0x40 + i] = static_cast<std::uint8_t>(std::stoi(build.substr(i * 2, 2), nullptr, 16));
+    for (int i = 1; i <= 16; ++i)
+        file.push_back(static_cast<std::uint8_t>(i));
+    return file;
+}
+
+TEST_CASE("ModTranslator: program files", "[mod_translator]") {
+    const auto file = Program(New);
+    auto image = NsoImage::Read(file);
+    REQUIRE(image);
+    CHECK(image->build_id == NormalizeBuildId(New));
+    CHECK(image->memory.size() == 0x2004);
+    CHECK(image->bss_size == 0x500);
+    CHECK(image->Word(4) == 0x08070605);
+    CHECK(image->Word(0x2000) == 0x100F0E0D);
+    CHECK_FALSE(image->Word(0x2004));
+    CHECK_FALSE(image->Word(2));
+    CHECK(image->IsCode(7));
+    CHECK_FALSE(image->IsCode(8));
+
+    image->memory[0x1000] = 0xAA;
+    const auto again = NsoImage::Read(image->Write(file));
+    REQUIRE(again);
+    CHECK(again->memory == image->memory);
+    CHECK(again->build_id == image->build_id);
+    CHECK(again->bss_size == image->bss_size);
+
+    // Every damaged size or offset is refused or stays inside the file.
+    for (std::size_t at = 0; at < 0x100; ++at) {
+        auto damaged = file;
+        damaged[at] = 0xFF;
+        (void)NsoImage::Read(damaged);
+    }
+    for (std::size_t size = 0; size < file.size(); ++size)
+        CHECK_FALSE(NsoImage::Read(std::span{file}.first(size)));
+}
+
 TEST_CASE("ModTranslator: address maps are picked by game version", "[mod_translator]") {
     Setup setup{{}};
+    const auto program = [](const std::string& build) {
+        return std::make_shared<const NsoImage>(*NsoImage::Read(Program(build)));
+    };
     const auto maps = setup.root / "maps";
-    CHECK(MakeTranslator(maps, New).maps.empty());
+    CHECK(MakeTranslator(maps, program(New)).maps.empty());
     fs::create_directories(maps);
     REQUIRE(TestMap().Save(maps / "a.map"));
     REQUIRE(AddressMap(New, Old, {}).Save(maps / "b.map"));
     Setup::Write(maps / "broken.map", Bytes(50, 'x'));
-    const auto translator = MakeTranslator(maps, New + std::string(24, '0'));
+    const auto translator = MakeTranslator(maps, program(New));
     CHECK(translator.maps.size() == 1);
     CHECK(translator.MapFrom(Old) != nullptr);
     CHECK(translator.version_name(Old) == "1.2.1");
     CHECK(translator.version_name("1234").empty());
-    CHECK(MakeTranslator(maps, "1234").maps.empty());
+    CHECK(MakeTranslator(maps, program("1234")).maps.empty());
+}
+
+TEST_CASE("ModTranslator: folders next to the merge are not deleted", "[mod_translator]") {
+    for (const char* name : {"eden_rl.old", "eden_rl.new"}) {
+        Setup setup{{{"A", {{}, {Plugin(1)}}}}};
+        REQUIRE(setup.Build().ok);
+        const auto good = setup.Tree("eden_rl");
+        Setup::Write(setup.root / name / "backup.bin", Bytes(5));
+        CHECK_FALSE(setup.Build().ok);
+        CHECK(fs::exists(setup.root / name / "backup.bin"));
+        CHECK(setup.Tree("eden_rl") == good);
+
+        // What an interrupted merge left behind is cleaned up.
+        Setup::Write(setup.root / name / "eden_rl_merge.txt", Bytes(5, 'x'));
+        CHECK(setup.Build().ok);
+        CHECK_FALSE(fs::exists(setup.root / name));
+    }
+}
+
+TEST_CASE("ModTranslator: a mod can be listed twice", "[mod_translator]") {
+    const std::vector<FakeMod> mods{{"A", {{{New, {{0x1000, 1}}}}, {Plugin(1), Plugin(2)}}},
+                                    {"B", {{{New, {{0x1000, 2}}}}, {Plugin(3)}}}};
+    Setup setup{mods};
+    auto& listed = setup.library.profiles.at(0).mods;
+    listed.push_back(listed.at(0)); // now also below B
+    const auto result = setup.Build();
+    INFO(result.error);
+    REQUIRE(result.ok);
+    CHECK(result.mods.size() == 2);
+    CHECK(Word(setup.Merged(), 0x1000) == 1);
 }

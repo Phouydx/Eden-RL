@@ -52,8 +52,7 @@ SourceMod ScanMod(const fs::path& folder) {
 
     std::vector<fs::path> files;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it{folder, ec}, end; !ec && it != end;
-         it.increment(ec)) {
+    for (fs::recursive_directory_iterator it{folder, ec}, end; !ec && it != end; it.increment(ec)) {
         if (it->is_regular_file(ec))
             files.push_back(it->path());
     }
@@ -72,7 +71,8 @@ SourceMod ScanMod(const fs::path& folder) {
                     mod.unreadable.push_back(Utf8(file.filename()));
             } else if (name.ends_with(".pchtxt") || name.ends_with(".pchtxt.txt")) {
                 const auto data = ReadAll(file);
-                if (auto patch = ReadPchtxt({reinterpret_cast<const char*>(data.data()), data.size()}))
+                if (auto patch =
+                        ReadPchtxt({reinterpret_cast<const char*>(data.data()), data.size()}))
                     mod.patches.push_back(std::move(*patch));
                 else
                     mod.unreadable.push_back(Utf8(file.filename()));
@@ -153,7 +153,7 @@ ModReport CheckPatches(const std::vector<CodePatch>& patches, const Translator& 
         for (const auto& patch : patches) {
             if (patch.build_id != build)
                 continue;
-            auto result = TranslatePatch(patch, *map);
+            auto result = TranslatePatch(patch, *map, translator.game);
             if (!result.Ok()) {
                 problem = result.problems.front();
                 if (result.problems.size() > 1)

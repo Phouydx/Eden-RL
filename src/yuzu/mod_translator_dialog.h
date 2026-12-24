@@ -5,9 +5,11 @@
 
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <QDialog>
 #include "core/mod_translator/merge_builder.h"
+#include "core/mod_translator/nso.h"
 
 class QComboBox;
 class QLabel;
@@ -32,7 +34,7 @@ public:
     using Unzip = std::function<QString(const QString&)>;
 
     explicit ModTranslatorDialog(QWidget* parent, Paths paths, std::string title_id,
-                                 std::string build_id, Unzip unzip);
+                                 std::shared_ptr<const ModTranslator::NsoImage> game, Unzip unzip);
     ~ModTranslatorDialog() override;
 
     void reject() override;
@@ -51,6 +53,7 @@ private:
 
     Paths paths;
     std::string title_id;
+    std::shared_ptr<const ModTranslator::NsoImage> game; // without mods
     std::string build_id;
     Unzip unzip;
     bool busy{};

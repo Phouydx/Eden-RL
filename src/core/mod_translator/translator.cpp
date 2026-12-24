@@ -37,9 +37,10 @@ std::string GameVersionName(const std::string& build_id) {
 }
 
 Translator MakeTranslator(const std::filesystem::path& maps_folder,
-                          const std::string& target_build) {
+                          std::shared_ptr<const NsoImage> game) {
     Translator translator;
-    translator.target_build = NormalizeBuildId(target_build);
+    translator.target_build = game->build_id;
+    translator.game = MakeGameCode(std::move(game));
     translator.version_name = GameVersionName;
     std::error_code ec;
     for (std::filesystem::directory_iterator it{maps_folder, ec}, end; !ec && it != end;

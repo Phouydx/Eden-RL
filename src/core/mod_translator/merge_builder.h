@@ -69,8 +69,7 @@ std::filesystem::path GetMapsFolder(const std::filesystem::path& eden_folder);
 // folder's name for one in Eden's load folder, or nothing if Eden does not load it at all.
 std::optional<std::string> FindSlot(const std::filesystem::path& tkmm_merge,
                                     const std::filesystem::path& sd_card,
-                                    const std::filesystem::path& load,
-                                    const std::string& title);
+                                    const std::filesystem::path& load, const std::string& title);
 bool SetMergeEnabled(const std::filesystem::path& game_folder, bool enabled);
 
 } // namespace ModTranslator

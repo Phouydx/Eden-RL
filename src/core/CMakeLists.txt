@@ -1168,6 +1168,8 @@ add_library(core STATIC
     mod_translator/compatibility.h
     mod_translator/merge_builder.cpp
     mod_translator/merge_builder.h
+    mod_translator/nso.cpp
+    mod_translator/nso.h
     mod_translator/tkmm_library.cpp
     mod_translator/tkmm_library.h
     mod_translator/translator.cpp

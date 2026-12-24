@@ -51,6 +51,7 @@ struct PluginResult {
 struct Translator {
     std::string target_build;
     std::vector<AddressMap> maps;
+    GameCode game; // the code of the target version, without mods
     // Decides about a plugin, and converts it if needed. Without it plugins are NeedsCheck.
     std::function<PluginResult(const std::vector<std::uint8_t>& plugin)> plugin;
     // Optional: "1.2.1" for a build ID. Empty result means the build is not a known game version.
