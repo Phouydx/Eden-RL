@@ -96,8 +96,8 @@ std::optional<PointerPath> PathFromJson(const QJsonValue& value, const GameMemor
     const auto object = value.toObject();
     const auto main_offset = FromHex(object[QStringLiteral("main")]);
     const auto offsets = object[QStringLiteral("offsets")].toArray();
-    if (!main_offset || *main_offset >= game.main.size || offsets.isEmpty() ||
-        offsets.size() > MaxPointerDepth) {
+    // (No offsets: the value is in the main module itself)
+    if (!main_offset || *main_offset >= game.main.size || offsets.size() > MaxPointerDepth) {
         return std::nullopt;
     }
     PointerPath path{*main_offset, {}, game.pointer_size};
@@ -794,7 +794,9 @@ void CheatEditor::ShowEntries() {
 
 int CheatEditor::SelectedEntry() const {
     const auto rows = SelectedRows(*entry_table);
-    return rows.size() == 1 ? *rows.begin() : -1;
+    // (While the game changes, the table can still show the rows of the one before)
+    return rows.size() == 1 && *rows.begin() < static_cast<int>(entries.size()) ? *rows.begin()
+                                                                                : -1;
 }
 
 void CheatEditor::OnEntryEdited(int row, int column) {
@@ -972,8 +974,17 @@ void CheatEditor::LoadKept() {
     if (!file.open(QIODevice::ReadOnly)) {
         return;
     }
-    stored = file.readAll();
-    const auto root = QJsonDocument::fromJson(stored).object();
+    const QByteArray text = file.readAll();
+    file.close();
+    const auto document = QJsonDocument::fromJson(text);
+    if (!document.isObject()) {
+        // Kept aside, so that a damaged file can still be repaired by hand
+        QFile::remove(KeptFile() + QStringLiteral(".bad"));
+        QFile::rename(KeptFile(), KeptFile() + QStringLiteral(".bad"));
+        return;
+    }
+    stored = text;
+    const auto root = document.object();
     for (const auto& item : root[QStringLiteral("values")].toArray()) {
         const auto object = item.toObject();
         const int type = object[QStringLiteral("type")].toInt(-1);
