@@ -824,29 +824,36 @@ std::vector<ValueType> ValueSearch::Types() const {
 }
 
 bool ValueSearch::IsShown(ValueType type, const MemorySearch::Item& item) const {
-    const auto also = [&](ValueType other) {
-        return std::any_of(searches.begin(), searches.end(), [&](const auto& search) {
+    /// The same place in the search for another type
+    const auto in = [&](ValueType other) -> const MemorySearch::Item* {
+        for (const auto& search : searches) {
             if (search->Type() != other) {
-                return false;
+                continue;
             }
             const auto& list = search->List();
             const auto it = std::lower_bound(
                 list.begin(), list.end(), item.address,
                 [](const MemorySearch::Item& a, u64 address) { return a.address < address; });
-            return it != list.end() && it->address == item.address;
-        });
+            return it != list.end() && it->address == item.address ? &*it : nullptr;
+        }
+        return nullptr;
     };
     // Bits that make a float of an everyday size (a millionth to a billion) would be an odd
-    // whole number, and the other way round
-    const u32 exponent = static_cast<u32>(item.previous) >> 23 & 0xFF;
-    const bool float_size = exponent >= 107 && exponent <= 157;
+    // whole number, and the other way round. Both types go by what the 32-bit search read: the
+    // value can change before the next type is searched, and then neither might show the place.
+    const auto is_float = [](const MemorySearch::Item& whole) {
+        const u32 exponent = static_cast<u32>(whole.previous) >> 23 & 0xFF;
+        return exponent >= 107 && exponent <= 157;
+    };
     switch (type) {
     case ValueType::S16:
-        return !also(ValueType::S32); // A small 32-bit number is a 16-bit one too
+        return !in(ValueType::S32); // A small 32-bit number is a 16-bit one too
     case ValueType::S32:
-        return !float_size || !also(ValueType::F32);
-    case ValueType::F32:
-        return float_size || !also(ValueType::S32);
+        return !is_float(item) || !in(ValueType::F32);
+    case ValueType::F32: {
+        const auto* const whole = in(ValueType::S32);
+        return !whole || is_float(*whole);
+    }
     default:
         return true;
     }

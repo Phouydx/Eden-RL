@@ -395,6 +395,26 @@ TEST_CASE("MemoryEditor: any number finds the type", "[core]") {
     REQUIRE(places(search).at(as_int) == ValueType::S32);
     REQUIRE(places(search).at(as_float) == ValueType::F32);
 
+    // A value that changes between the passes for two types is still listed, once
+    class Flipping final : public MemorySource {
+    public:
+        bool Read(u64, void* data, std::size_t size) override {
+            std::memset(data, 0, size);
+            const f32 value = reads++ % 2 == 0 ? 1.0f : 0.0f;
+            std::memcpy(data, &value, sizeof(value));
+            return true;
+        }
+        u32 reads = 0;
+    };
+    for (const u32 start : {0U, 1U}) {
+        Flipping flipping;
+        flipping.reads = start;
+        REQUIRE(search.First(flipping, {{HeapBase, 4}}, ValueSearch::AnyNumber,
+                             ScanCompare::Unknown, "", progress) == ScanStatus::Ok);
+        REQUIRE(search.Count() == 1);
+        REQUIRE(places(search).size() == 1);
+    }
+
     REQUIRE(!ValueSearch::Fits(ValueSearch::AnyNumber, ScanCompare::Equal, "12x"));
     REQUIRE(ValueSearch::Fits(ValueSearch::AnyNumber, ScanCompare::Equal, "1.5"));
     const std::array whole{ValueType::S32};
